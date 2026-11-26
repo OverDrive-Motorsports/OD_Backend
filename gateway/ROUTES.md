@@ -36,6 +36,8 @@ Error body (shared `apierror` envelope):
 }
 ```
 
+A client-supplied `X-User-Id` header is dropped: upstreams never read an identity from a header.
+
 ### Versioning and transition
 
 `/auth` and `/presets` are also exposed as `/v1/auth` and `/v1/presets`, with the same
@@ -111,7 +113,6 @@ Response bodies are camelCase JSON; list endpoints return bare arrays (`[...]`),
 | `GET /v1/championship/sessions/{sessionId}` | `GET /sessions/{sessionId}` |
 | `GET /v1/championship/sessions/{sessionId}/drivers` | `GET /sessions/{sessionId}/drivers` (query: `teamId`) |
 | `GET /v1/championship/sessions/{sessionId}/teams` | `GET /sessions/{sessionId}/teams` |
-| `GET /v1/championship/sessions/{sessionId}/broadcast` | `GET /sessions/{sessionId}/broadcast` |
 | `GET /v1/championship/sessions/{sessionId}/standings` | `GET /sessions/{sessionId}/standings` (query: `driverNumber`) |
 | `GET /v1/championship/drivers/{driverNumber}/profile` | `GET /drivers/{driverNumber}/profile` (query: `championshipCode`) |
 
@@ -269,6 +270,15 @@ any `driverNumber` query parameter on `/v1/championship/*` as a positive integer
   `/v1/race-data/.../race/replay` (10 minutes) and `/v1/ingestion` (30 minutes).
 - On `SIGTERM` the gateway and every service stop accepting connections and let in-flight
   requests finish for up to `SHUTDOWN_TIMEOUT` (default 35 s, above the 30 s long poll the gateway may be proxying); Compose waits 45 s before killing.
+
+## Ingestion (`/v1/ingestion`, admin)
+
+| Gateway route | Upstream route (`ingestion-service`) |
+| --- | --- |
+| `POST /v1/ingestion/providers/openf1/ingestions` | `POST /providers/openf1/ingestions` |
+| `POST /v1/ingestion/providers/openf1/live/{sessionKey}/start` | `POST /providers/openf1/live/{sessionKey}/start` |
+| `POST /v1/ingestion/providers/openf1/live/{sessionKey}/stop` | `POST /providers/openf1/live/{sessionKey}/stop` |
+| `GET /v1/ingestion/providers/openf1/live/{sessionKey}/status` | `GET /providers/openf1/live/{sessionKey}/status` |
 
 ## Auth (`/v1/auth`, public routes are an allow-list)
 

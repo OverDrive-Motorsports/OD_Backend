@@ -202,6 +202,8 @@ public half of auth-service's key pair (`go run ./services/auth-service generate
 | `RACE_DATA_SERVICE_URLS` | Yes | `http://localhost:3004` | Race-data upstream targets |
 | `INGESTION_SERVICE_URLS` | Yes | `http://localhost:3005` | Ingestion upstream targets |
 
+Run a single `ingestion-service` instance: its live jobs and their session guard live in memory.
+
 Multi-target example:
 
 ```env

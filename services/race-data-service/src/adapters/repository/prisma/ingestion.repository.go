@@ -647,7 +647,11 @@ func stringify(value any) string {
 	case int64:
 		return strconv.FormatInt(v, 10)
 	case float64:
-		return strconv.Itoa(int(v))
+		// Decimals are kept: OpenF1 gaps such as 12.345 s must not become "12". A whole number
+		// still prints without a fraction.
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(v), 'f', -1, 32)
 	default:
 		return strings.TrimSpace(fmt.Sprintf("%v", value))
 	}
