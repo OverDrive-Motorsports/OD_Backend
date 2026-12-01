@@ -267,7 +267,7 @@ race_replay.repository.go` (oldest-first per-driver Prisma reads, including the
 is currently ingested for it.
 
 - `GET /sessions/{sessionId}/drivers/{driverNumber}/telemetry/speed` (query: `lapNumber`, `limit`, `offset`) - bare array of every sample, oldest first (whole session, or a single lap when `lapNumber` is given), same shape family as `/telemetry/location` - not an aggregated `{currentSpeed, topSpeed, averageSpeed}` object.
-- `GET /sessions/{sessionId}/drivers/{driverNumber}/telemetry/engine` (query: `lapNumber`, `limit`, `offset`) - bare array of every sample, oldest first, not just the latest one. `drsActive` is a best-effort heuristic (`drsState >= 10`) since OpenF1 encodes DRS as a numeric state code, not a boolean
+- `GET /sessions/{sessionId}/drivers/{driverNumber}/telemetry/engine` (query: `lapNumber`, `limit`, `offset`) - bare array of every sample, oldest first, not just the latest one. `drsActive` is derived from the OpenF1 numeric `drs` state: `true` for 10, 12 and 14 (DRS on, any value from 10 up), `false` for 0 and 1 (off), 8 (detected, not yet open) and the undocumented 2, 3 and 9; the same rule applies to the replay's `drsActive`
 - `GET /sessions/{sessionId}/drivers/{driverNumber}/telemetry/location` (query: `lapNumber`, `limit`, `offset`) - bare array, oldest first
 - `GET /sessions/{sessionId}/drivers/{driverNumber}/telemetry/intervals` - single object (latest interval sample)
 

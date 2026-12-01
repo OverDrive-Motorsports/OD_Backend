@@ -18,7 +18,8 @@
 #
 # The database URL is <SERVICE>_DATABASE_URL when it is set (environment first,
 # then the service .env). Otherwise it is built from POSTGRES_USER and
-# POSTGRES_PASSWORD in the root .env for a Postgres reachable on localhost:5432.
+# POSTGRES_PASSWORD in the root .env for a Postgres reachable on localhost, on
+# POSTGRES_HOST_PORT from the root .env (5432 when unset).
 # Without credentials a URL with no user is used: commands that never connect
 # (validate, format) keep working, and Studio fails with Postgres' own error.
 
@@ -81,7 +82,7 @@ run_for_service() {
 	local service="$1"
 	shift
 	local service_dir="$ROOT_DIR/services/${service}-service"
-	local env_name database url user password
+	local env_name database url user password port
 	env_name="$(echo "$service" | tr 'a-z-' 'A-Z_')_DATABASE_URL"
 	database="overdrive_$(echo "$service" | tr '-' '_')"
 
@@ -92,10 +93,12 @@ run_for_service() {
 	if [[ -z "$url" ]]; then
 		user="${POSTGRES_USER:-$(read_env_value "$ROOT_DIR/.env" POSTGRES_USER)}"
 		password="${POSTGRES_PASSWORD:-$(read_env_value "$ROOT_DIR/.env" POSTGRES_PASSWORD)}"
+		port="${POSTGRES_HOST_PORT:-$(read_env_value "$ROOT_DIR/.env" POSTGRES_HOST_PORT)}"
+		port="${port:-5432}"
 		if [[ -n "$user" && -n "$password" ]]; then
-			url="postgresql://$(urlencode "$user"):$(urlencode "$password")@localhost:5432/${database}?schema=public"
+			url="postgresql://$(urlencode "$user"):$(urlencode "$password")@localhost:${port}/${database}?schema=public"
 		else
-			url="postgresql://localhost:5432/${database}?schema=public"
+			url="postgresql://localhost:${port}/${database}?schema=public"
 		fi
 	fi
 

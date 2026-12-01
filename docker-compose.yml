@@ -6,7 +6,12 @@
 #   docker compose up -d --build
 #
 # The *-dbsync jobs push each Prisma schema before its service starts; they run
-# the mounted sources in golang:1.27 (schema tooling, not part of the images).
+# the mounted sources in golang:1.27 (schema tooling, not part of the images),
+# as the host user (HOST_UID/HOST_GID, default 1000:1000) so nothing they write into the
+# repository is owned by root.
+#
+# Published ports: POSTGRES_HOST_PORT (5432) and GATEWAY_HOST_PORT (3000) in the
+# root .env move a port that is already taken on the host.
 #
 # For development from the mounted sources (no image rebuild), add the
 # override: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
@@ -30,7 +35,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - overdrive-postgres-data:/var/lib/postgresql/data
       - ./docker/postgres/init-databases.sql:/docker-entrypoint-initdb.d/10-init-databases.sql:ro
@@ -49,6 +54,10 @@ services:
     environment:
       AUTH_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_auth?schema=public
       GOCACHE: /tmp/go-build
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command:
       - sh
       - -c
@@ -66,6 +75,10 @@ services:
     environment:
       USER_DATA_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_user_data?schema=public
       GOCACHE: /tmp/go-build
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command:
       - sh
       - -c
@@ -83,6 +96,10 @@ services:
     environment:
       CHAMPIONSHIP_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_championship?schema=public
       GOCACHE: /tmp/go-build
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command:
       - sh
       - -c
@@ -100,6 +117,10 @@ services:
     environment:
       RACE_DATA_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_race_data?schema=public
       GOCACHE: /tmp/go-build
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command:
       - sh
       - -c
@@ -268,7 +289,7 @@ services:
       RACE_DATA_SERVICE_URLS: http://race-data-service:3004
       INGESTION_SERVICE_URLS: http://ingestion-service:3005
     ports:
-      - "3000:3000"
+      - "${GATEWAY_HOST_PORT:-3000}:3000"
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "/usr/local/bin/gateway", "healthcheck"]
