@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_replay_stream_test.go - Package usecases source file for services/race-data-service/src/core/usecases.
+## race_replay_test.go - Package usecases source file for services/race-data-service/src/core/usecases.
 ##
 */
 
@@ -22,10 +22,10 @@ import (
 	"overdrive/services/race-data-service/src/core/ports"
 )
 
-// fakeRaceStreamRepository is an in-memory ports.RaceStreamRepository: every driver-scoped
+// fakeRaceReplayRepository is an in-memory ports.RaceReplayRepository: every driver-scoped
 // method filters its rows by the requested driver, like the Prisma repository, and records the
 // calls so tests can tell whether the sample tables were read.
-type fakeRaceStreamRepository struct {
+type fakeRaceReplayRepository struct {
 	mu          sync.Mutex
 	drivers     []int
 	telemetry   []domain.RaceReplayTelemetryFrame
@@ -42,7 +42,7 @@ type fakeRaceStreamRepository struct {
 	windows     []domain.TimeWindow
 }
 
-func (f *fakeRaceStreamRepository) record(window domain.TimeWindow) error {
+func (f *fakeRaceReplayRepository) record(window domain.TimeWindow) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -50,14 +50,14 @@ func (f *fakeRaceStreamRepository) record(window domain.TimeWindow) error {
 	return f.err
 }
 
-func (f *fakeRaceStreamRepository) ListReplayDriverNumbers(ctx context.Context, sessionID string) ([]int, error) {
+func (f *fakeRaceReplayRepository) ListReplayDriverNumbers(ctx context.Context, sessionID string) ([]int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.driverCalls++
 	return append([]int(nil), f.drivers...), f.err
 }
 
-func (f *fakeRaceStreamRepository) ListTelemetryFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RaceReplayTelemetryFrame, error) {
+func (f *fakeRaceReplayRepository) ListTelemetryFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RaceReplayTelemetryFrame, error) {
 	if err := f.record(window); err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func (f *fakeRaceStreamRepository) ListTelemetryFrames(ctx context.Context, sess
 	return out, nil
 }
 
-func (f *fakeRaceStreamRepository) ListPositionFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RacePosition, error) {
+func (f *fakeRaceReplayRepository) ListPositionFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RacePosition, error) {
 	if err := f.record(window); err != nil {
 		return nil, err
 	}
@@ -83,15 +83,15 @@ func (f *fakeRaceStreamRepository) ListPositionFrames(ctx context.Context, sessi
 	return out, nil
 }
 
-func (f *fakeRaceStreamRepository) ListRaceControlFrames(ctx context.Context, sessionID string, window domain.TimeWindow) ([]domain.RaceControlEvent, error) {
+func (f *fakeRaceReplayRepository) ListRaceControlFrames(ctx context.Context, sessionID string, window domain.TimeWindow) ([]domain.RaceControlEvent, error) {
 	return f.raceControl, f.record(window)
 }
 
-func (f *fakeRaceStreamRepository) ListWeatherFrames(ctx context.Context, sessionID string, window domain.TimeWindow) ([]domain.RaceWeatherSample, error) {
+func (f *fakeRaceReplayRepository) ListWeatherFrames(ctx context.Context, sessionID string, window domain.TimeWindow) ([]domain.RaceWeatherSample, error) {
 	return f.weather, f.record(window)
 }
 
-func (f *fakeRaceStreamRepository) ListRadioFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RaceRadioMessage, error) {
+func (f *fakeRaceReplayRepository) ListRadioFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RaceRadioMessage, error) {
 	if err := f.record(window); err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (f *fakeRaceStreamRepository) ListRadioFrames(ctx context.Context, sessionI
 	return out, nil
 }
 
-func (f *fakeRaceStreamRepository) ListPitStopFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayPitStopFrame, error) {
+func (f *fakeRaceReplayRepository) ListPitStopFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayPitStopFrame, error) {
 	if err := f.record(window); err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func (f *fakeRaceStreamRepository) ListPitStopFrames(ctx context.Context, sessio
 	return out, nil
 }
 
-func (f *fakeRaceStreamRepository) ListStintFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayStintFrame, error) {
+func (f *fakeRaceReplayRepository) ListStintFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayStintFrame, error) {
 	if err := f.record(window); err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func (f *fakeRaceStreamRepository) ListStintFrames(ctx context.Context, sessionI
 	return out, nil
 }
 
-func (f *fakeRaceStreamRepository) ListLapFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayLapFrame, error) {
+func (f *fakeRaceReplayRepository) ListLapFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayLapFrame, error) {
 	if err := f.record(window); err != nil {
 		return nil, err
 	}
@@ -285,9 +285,9 @@ func t0(offsetSeconds int) time.Time {
 
 // twoDriverRepository holds samples for drivers 63, 11 and 44 (44 has no sample of some
 // datasets), plus one track-wide event of each kind.
-func twoDriverRepository() *fakeRaceStreamRepository {
+func twoDriverRepository() *fakeRaceReplayRepository {
 	lapDuration := 91.2
-	return &fakeRaceStreamRepository{
+	return &fakeRaceReplayRepository{
 		drivers: []int{63, 11, 44},
 		telemetry: []domain.RaceReplayTelemetryFrame{
 			{DriverNumber: 63, Speed: 300, Timestamp: t0(1)},
@@ -350,7 +350,7 @@ func equalStrings(a, b []string) bool {
 // coverage - the same "unknown sessionId -> 404" contract backs GET /race/replay.
 func TestRaceReplayUseCase_SessionExists(t *testing.T) {
 	t.Run("known session", func(t *testing.T) {
-		uc := NewRaceReplayStreamUseCase(&fakeRaceStreamRepository{}, nil, &fakeChampionshipClient{session: &ports.ChampionshipSessionRef{ID: "s1"}}, 1, 8)
+		uc := NewRaceReplayUseCase(&fakeRaceReplayRepository{}, nil, &fakeChampionshipClient{session: &ports.ChampionshipSessionRef{ID: "s1"}}, 1, 8)
 		exists, err := uc.SessionExists(context.Background(), "s1")
 		if err != nil || !exists {
 			t.Fatalf("expected exists=true, err=nil, got exists=%v err=%v", exists, err)
@@ -358,7 +358,7 @@ func TestRaceReplayUseCase_SessionExists(t *testing.T) {
 	})
 
 	t.Run("unknown session", func(t *testing.T) {
-		uc := NewRaceReplayStreamUseCase(&fakeRaceStreamRepository{}, nil, &fakeChampionshipClient{session: nil}, 1, 8)
+		uc := NewRaceReplayUseCase(&fakeRaceReplayRepository{}, nil, &fakeChampionshipClient{session: nil}, 1, 8)
 		exists, err := uc.SessionExists(context.Background(), "missing")
 		if err != nil || exists {
 			t.Fatalf("expected exists=false, err=nil, got exists=%v err=%v", exists, err)
@@ -371,7 +371,7 @@ func TestRaceReplayUseCase_SessionExists(t *testing.T) {
 // in a dataset gets no part, that track-wide datasets are always emitted (`[]` when empty) and
 // that each part holds that driver's samples, oldest first.
 func TestStreamReplay_PartsInDumpOrder(t *testing.T) {
-	uc := NewRaceReplayStreamUseCase(twoDriverRepository(), nil, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(twoDriverRepository(), nil, &fakeChampionshipClient{}, 1, 8)
 
 	parts := collect(t, uc, domain.ReplayQuery{})
 
@@ -400,7 +400,7 @@ func TestStreamReplay_PartsInDumpOrder(t *testing.T) {
 // queried) while track-wide datasets are still included.
 func TestStreamReplay_OneDriver(t *testing.T) {
 	repo := twoDriverRepository()
-	uc := NewRaceReplayStreamUseCase(repo, nil, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(repo, nil, &fakeChampionshipClient{}, 1, 8)
 	driver := 44
 
 	parts := collect(t, uc, domain.ReplayQuery{DriverNumber: &driver})
@@ -418,7 +418,7 @@ func TestStreamReplay_OneDriver(t *testing.T) {
 // read, and that a window whose start is after its end is refused before any read.
 func TestStreamReplay_WindowPassedToRepository(t *testing.T) {
 	repo := twoDriverRepository()
-	uc := NewRaceReplayStreamUseCase(repo, nil, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(repo, nil, &fakeChampionshipClient{}, 1, 8)
 	from, to := t0(1), t0(4)
 
 	collect(t, uc, domain.ReplayQuery{Window: domain.TimeWindow{From: &from, To: &to}})
@@ -438,7 +438,7 @@ func TestStreamReplay_WindowPassedToRepository(t *testing.T) {
 // TestStreamReplay_ConcurrencyCap proves a replay started while the cap is reached is refused
 // with ErrReplayBusy before emitting anything, and that the slot is released afterwards.
 func TestStreamReplay_ConcurrencyCap(t *testing.T) {
-	uc := NewRaceReplayStreamUseCase(twoDriverRepository(), nil, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(twoDriverRepository(), nil, &fakeChampionshipClient{}, 1, 8)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan error, 1)
@@ -477,7 +477,7 @@ func TestStreamReplay_ConcurrencyCap(t *testing.T) {
 func TestStreamReplay_CacheRecordsThenServes(t *testing.T) {
 	repo := twoDriverRepository()
 	cache := newFakeReplayCache()
-	uc := NewRaceReplayStreamUseCase(repo, cache, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(repo, cache, &fakeChampionshipClient{}, 1, 8)
 
 	first := collect(t, uc, domain.ReplayQuery{})
 	if _, found, _ := cache.FindComplete(context.Background(), "openf1:session:9998"); !found {
@@ -512,7 +512,7 @@ func TestStreamReplay_CacheRecordsThenServes(t *testing.T) {
 func TestStreamReplay_PartialQueriesAreNotRecorded(t *testing.T) {
 	repo := twoDriverRepository()
 	cache := newFakeReplayCache()
-	uc := NewRaceReplayStreamUseCase(repo, cache, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(repo, cache, &fakeChampionshipClient{}, 1, 8)
 	driver := 63
 	from := t0(1)
 
@@ -534,7 +534,7 @@ func TestStreamReplay_PartialQueriesAreNotRecorded(t *testing.T) {
 // the replay with that error and deletes the unfinished archive.
 func TestStreamReplay_ClientGoneDropsArchive(t *testing.T) {
 	cache := newFakeReplayCache()
-	uc := NewRaceReplayStreamUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 8)
 	gone := errors.New("broken pipe")
 	sent := 0
 
@@ -558,7 +558,7 @@ func TestStreamReplay_ClientGoneDropsArchive(t *testing.T) {
 func TestStreamReplay_CacheWriteFailureKeepsStreaming(t *testing.T) {
 	cache := newFakeReplayCache()
 	cache.saveErr = errors.New("disk full")
-	uc := NewRaceReplayStreamUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 8)
 
 	parts := collect(t, uc, domain.ReplayQuery{})
 	if len(parts) != 11 {
@@ -574,7 +574,7 @@ func TestStreamReplay_CacheWriteFailureKeepsStreaming(t *testing.T) {
 func TestStreamReplay_CacheLookupFailureFallsBack(t *testing.T) {
 	cache := newFakeReplayCache()
 	cache.findErr = errors.New("db timeout")
-	uc := NewRaceReplayStreamUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 8)
 
 	if parts := collect(t, uc, domain.ReplayQuery{}); len(parts) != 11 {
 		t.Fatalf("got %d parts, want the full dump", len(parts))
@@ -587,7 +587,7 @@ func TestStreamReplay_RepositoryErrorDropsArchive(t *testing.T) {
 	repo := twoDriverRepository()
 	repo.err = errors.New("db down")
 	cache := newFakeReplayCache()
-	uc := NewRaceReplayStreamUseCase(repo, cache, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(repo, cache, &fakeChampionshipClient{}, 1, 8)
 
 	err := uc.StreamReplay(context.Background(), "s", domain.ReplayQuery{}, func(domain.ReplayPart) error { return nil })
 	if err == nil {
@@ -601,7 +601,7 @@ func TestStreamReplay_RepositoryErrorDropsArchive(t *testing.T) {
 // TestStreamReplay_EmptySession proves a session without samples yields only the two
 // track-wide datasets, as empty arrays.
 func TestStreamReplay_EmptySession(t *testing.T) {
-	uc := NewRaceReplayStreamUseCase(&fakeRaceStreamRepository{}, nil, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(&fakeRaceReplayRepository{}, nil, &fakeChampionshipClient{}, 1, 8)
 
 	parts := collect(t, uc, domain.ReplayQuery{})
 	if got := keys(parts); !equalStrings(got, []string{"raceControl", "weather"}) {
@@ -619,7 +619,7 @@ func TestStreamReplay_EmptySession(t *testing.T) {
 // own copy instead of deleting the one already served.
 func TestStreamReplay_ConcurrentRecordingsKeepTheFirstArchive(t *testing.T) {
 	cache := newFakeReplayCache()
-	uc := NewRaceReplayStreamUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 2, 8)
+	uc := NewRaceReplayUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 2, 8)
 	firstPart := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan error, 1)
@@ -659,7 +659,7 @@ func TestStreamReplay_ConcurrentRecordingsKeepTheFirstArchive(t *testing.T) {
 // a slow cached reader does not make a build answer ErrReplayBusy.
 func TestStreamReplay_CachedReplayTakesNoSlot(t *testing.T) {
 	cache := newFakeReplayCache()
-	uc := NewRaceReplayStreamUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 8)
+	uc := NewRaceReplayUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 8)
 	collect(t, uc, domain.ReplayQuery{}) // records the archive of 9998
 
 	entered := make(chan struct{})
@@ -692,7 +692,7 @@ func TestStreamReplay_CachedReplayTakesNoSlot(t *testing.T) {
 // is held by a reader, the next cached replay is refused with ErrReplayBusy before any part.
 func TestStreamReplay_CacheReadCap(t *testing.T) {
 	cache := newFakeReplayCache()
-	uc := NewRaceReplayStreamUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 1)
+	uc := NewRaceReplayUseCase(twoDriverRepository(), cache, &fakeChampionshipClient{}, 1, 1)
 	collect(t, uc, domain.ReplayQuery{})
 
 	entered := make(chan struct{})

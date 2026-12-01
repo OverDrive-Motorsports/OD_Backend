@@ -204,39 +204,6 @@ func TestCatalogController_ListSessionTeams(t *testing.T) {
 	})
 }
 
-// TestCatalogController_GetSessionRaceStandings proves the deprecated /standings/race facade
-// delegates to GetSessionDataset with the fixed "session_result" dataset name, and reuses the
-// same 404/error-classification behavior as GetSessionDataset.
-func TestCatalogController_GetSessionRaceStandings(t *testing.T) {
-	t.Run("normal case", func(t *testing.T) {
-		usecase := &fakeCatalogUseCase{dataset: domain.SessionDatasetResponse{SessionID: "s1", Dataset: "session_result", Count: 1}}
-		controller := NewCatalogController(usecase)
-
-		req := httptest.NewRequest(http.MethodGet, "/sessions/s1/standings/race", nil)
-		req.SetPathValue("sessionId", "s1")
-		rec := httptest.NewRecorder()
-		controller.GetSessionRaceStandings(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("unknown session -> 404", func(t *testing.T) {
-		usecase := &fakeCatalogUseCase{}
-		controller := NewCatalogController(usecase)
-
-		req := httptest.NewRequest(http.MethodGet, "/sessions/does-not-exist/standings/race", nil)
-		req.SetPathValue("sessionId", "does-not-exist")
-		rec := httptest.NewRecorder()
-		controller.GetSessionRaceStandings(rec, req)
-
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
-		}
-	})
-}
-
 // TestCatalogController_GetSessionStandings covers the normal case, the ?driverNumber= filter
 // being parsed and forwarded, an invalid driverNumber being a 400, and the not-found case.
 func TestCatalogController_GetSessionStandings(t *testing.T) {

@@ -38,17 +38,35 @@ Accepted dataset names:
 - `overtakes`
 - `race_control`
 
-## Public facade endpoints
+## Public endpoints
 
-`race-data-service` now exposes the session-scoped read facade used by the previous backend.  
-Catalog routes are proxied to `championship-service`; race datasets are read locally and enriched with championship metadata.
+All public responses are **camelCase** JSON; lists are **bare arrays**, never a
+`{ "count", "data" }` envelope. The championship catalog (championships,
+events, sessions, drivers, teams, standings, catalog datasets) is served by
+`championship-service` only (`/v1/championship/*` at the gateway).
 
-### Catalog proxy
+### Removed legacy routes
 
-- `GET /championships`
-- `GET /championships/{code}/events`
-- `GET /events/{eventId}`
-- `GET /events/{eventId}/sessions`
+The former read facade (snake_case keys, `{count, data}` envelopes) is gone;
+these routes now answer Go's plain-text `404 page not found` (not the JSON
+error envelope). Replacements, at the gateway:
+
+| Removed (`/v1/race-data/...`) | Use instead |
+| --- | --- |
+| `GET /championships`, `/championships/{code}/events`, `/events/{eventId}`, `/events/{eventId}/sessions` | same paths under `/v1/championship` |
+| `GET /sessions/{sessionId}`, `/drivers`, `/teams` | same paths under `/v1/championship` |
+| `GET /sessions/{sessionId}/metadata` | `/v1/championship/sessions/{sessionId}` then `/v1/championship/events/{eventId}` |
+| `GET /sessions/{sessionId}/standings/race` | `/v1/championship/sessions/{sessionId}/standings` |
+| `GET /sessions/{sessionId}/drivers/{driverNumber}/profile` | `/v1/championship/drivers/{driverNumber}/profile` |
+| `GET /sessions/{sessionId}/weather` | `/v1/race-data/sessions/{sessionId}/race/weather` |
+| `GET /sessions/{sessionId}/drivers/{driverNumber}/laps/{lapNumber}/location` | `/v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/telemetry/location?lapNumber={lapNumber}` |
+| `GET /sessions/{sessionId}/datasets/{dataset}`, `/drivers/{driverNumber}/{dataset}` | `session_result`, `starting_grid`, `championship_*`: `/v1/championship/sessions/{sessionId}/datasets/{dataset}`; `result`: `/v1/championship/sessions/{sessionId}/standings?driverNumber=`; samples: the `/race/*` and `/telemetry/*` routes below, or the whole history with `/race/replay` |
+| `GET /sessions/{sessionId}/facts` | rebuilt client side from `/race/replay` (`raceControl`, `pitStop`, `radio`) |
+| `GET /sessions/{sessionId}/broadcast`, `/drivers/{driverNumber}/broadcast` | none: race-data serves no video data |
+
+No route serves the `overtakes` dataset nor the history of `intervals`
+(`/telemetry/intervals` returns the latest sample only): `OvertakeEvent` is
+still filled by the ingestion, ready for a typed route.
 
 ### Replay catalog
 
@@ -86,74 +104,16 @@ as a bare JSON array, newest first. Built for the VR replay page: each
 
 ### Pagination of the sample lists
 
-The routes returning raw sample lists take two optional query parameters:
+`/telemetry/speed`, `/telemetry/engine` and `/telemetry/location` take two optional query
+parameters:
 
 - `limit` - rows per page, `1` to `50000`; default `50000`.
 - `offset` - rows to skip, `0` or more; default `0`.
 
 When more rows exist, the response carries `X-Next-Offset: <offset of the next page>`; its
 absence means the last page. The response shape does not change. An invalid `limit` or `offset`
-is `400 VALIDATION_ERROR`. In the `{count, data}` envelopes of the dataset routes, `count` is
-the number of rows in this page. Rows are in a stable order (time then id for samples, lap number for
-laps, id otherwise), so consecutive pages never overlap.
-
-Paged routes: `GET /sessions/{sessionId}/datasets/{dataset}` (local datasets; the datasets
-proxied from championship-service are not paged), `GET /sessions/{sessionId}/drivers/{driverNumber}/{dataset}`
-(except `result`), and `/telemetry/speed`, `/telemetry/engine`, `/telemetry/location`. One
-driver's car data or location for a whole race fits in one page; a session-wide list of every
-driver does not.
-
-### Session routes
-
-- `GET /sessions/{sessionId}`
-- `GET /sessions/{sessionId}/metadata`
-- `GET /sessions/{sessionId}/drivers`
-- `GET /sessions/{sessionId}/teams`
-- `GET /sessions/{sessionId}/datasets/{dataset}`
-- `GET /sessions/{sessionId}/standings/race`
-- `GET /sessions/{sessionId}/broadcast`
-- `GET /sessions/{sessionId}/weather`
-- `GET /sessions/{sessionId}/facts`
-
-### Driver routes
-
-- `GET /sessions/{sessionId}/drivers/{driverNumber}/profile`
-- `GET /sessions/{sessionId}/drivers/{driverNumber}/broadcast`
-- `GET /sessions/{sessionId}/drivers/{driverNumber}/{dataset}`
-- `GET /sessions/{sessionId}/drivers/{driverNumber}/laps/{lapNumber}/location`
-
-Supported driver datasets:
-
-- `laps`
-- `telemetry`
-- `location`
-- `position`
-- `intervals`
-- `stints`
-- `pit`
-- `radio`
-- `result`
-
-Supported session datasets:
-
-- local:
-  - `laps`
-  - `car_data`
-  - `telemetry`
-  - `location`
-  - `position`
-  - `intervals`
-  - `stints`
-  - `pit`
-  - `weather`
-  - `team_radio`
-  - `overtakes`
-  - `race_control`
-- proxied from `championship-service`:
-  - `session_result`
-  - `starting_grid`
-  - `championship_drivers`
-  - `championship_teams`
+is `400 VALIDATION_ERROR`. Rows are in a stable order (time then id), so consecutive pages never
+overlap. One driver's car data or location for a whole race fits in one page.
 
 ### Live race routes (public contract, validated)
 
@@ -291,11 +251,11 @@ curl http://localhost:3004/sessions/<SESSION_ID>/race/replay?driverNumber=63
 }
 ```
 
-Implementation: `src/adapters/http/race_replay_stream.controller.go` and
+Implementation: `src/adapters/http/race_replay.controller.go` and
 `replay_json_writer.go` (query parsing, streamed JSON object),
-`src/core/usecases/race_replay_stream.usecase.go` (dump parts in order,
+`src/core/usecases/race_replay.usecase.go` (dump parts in order,
 concurrency cap, cache recording and serving), `src/adapters/repository/prisma/
-race_stream.repository.go` (oldest-first per-driver Prisma reads, including the
+race_replay.repository.go` (oldest-first per-driver Prisma reads, including the
 `stint` lap-start anchoring and `lap` completion-time derivation) and
 `replay_cache.repository.go` (the cache tables). The gateway's
 `race_parameter_middleware.go` allow-list accepts `replay` as one of the
@@ -311,7 +271,7 @@ is currently ingested for it.
 - `GET /sessions/{sessionId}/drivers/{driverNumber}/telemetry/location` (query: `lapNumber`, `limit`, `offset`) - bare array, oldest first
 - `GET /sessions/{sessionId}/drivers/{driverNumber}/telemetry/intervals` - single object (latest interval sample)
 
-### Cache and reserved tables
+### Cache and shared tables
 
 - `RaceArchive` / `RaceDatasetChunk` hold the replay cache (one archive per
   session, one chunk per dataset and driver). They are written by the replay
@@ -319,13 +279,12 @@ is currently ingested for it.
   it checks the sample tables the replay actually reads.
 - `RaceControlNotification` holds the race control batches shared by the
   instances; rows are deleted after 5 minutes.
-- `RaceHighlight` is reserved for a future highlight workflow and is never written.
 
 ### Example
 
 ```bash
-curl http://localhost:3004/championships
-curl http://localhost:3004/sessions/<SESSION_ID>/datasets/laps
-curl http://localhost:3004/sessions/<SESSION_ID>/drivers/63/telemetry
-curl http://localhost:3004/sessions/<SESSION_ID>/drivers/63/laps/27/location
+curl http://localhost:3004/championships/f1/replays
+curl http://localhost:3004/sessions/<SESSION_ID>/race/laps
+curl http://localhost:3004/sessions/<SESSION_ID>/drivers/63/telemetry/speed
+curl "http://localhost:3004/sessions/<SESSION_ID>/drivers/63/telemetry/location?lapNumber=27"
 ```

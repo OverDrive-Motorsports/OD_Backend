@@ -46,6 +46,8 @@ func captureStderr(t *testing.T, fn func()) string {
 	return string(out)
 }
 
+// TestConstructors proves every constructor sets its code (resource codes upper-cased and
+// trimmed) and its HTTP status.
 func TestConstructors(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -54,8 +56,15 @@ func TestConstructors(t *testing.T) {
 		wantStatus apierror.Status
 	}{
 		{"Validation", func() *apierror.Error { return apierror.Validation("bad input", nil) }, apierror.CodeValidationError, apierror.StatusBadRequest},
-		{"InvalidField", func() *apierror.Error { return apierror.InvalidField("email", "invalid email", nil) }, "INVALID_EMAIL", apierror.StatusBadRequest},
 		{"Unauthorized", func() *apierror.Error { return apierror.Unauthorized("no auth", nil) }, apierror.CodeUnauthorized, apierror.StatusUnauthorized},
+		{"InvalidToken", func() *apierror.Error { return apierror.InvalidToken("bad token", nil) }, apierror.CodeInvalidToken, apierror.StatusUnauthorized},
+		{"TokenExpired", func() *apierror.Error { return apierror.TokenExpired("expired", nil) }, apierror.CodeTokenExpired, apierror.StatusUnauthorized},
+		{"Forbidden", func() *apierror.Error { return apierror.Forbidden("admin only", nil) }, apierror.CodeForbidden, apierror.StatusForbidden},
+		{"MethodNotAllowed", func() *apierror.Error { return apierror.MethodNotAllowed("no", nil) }, apierror.CodeMethodNotAllowed, apierror.StatusMethodNotAllowed},
+		{"AlreadyExists", func() *apierror.Error { return apierror.AlreadyExists(" user ", "exists", nil) }, "USER_ALREADY_EXISTS", apierror.StatusConflict},
+		{"RateLimitExceeded", func() *apierror.Error { return apierror.RateLimitExceeded("slow down", nil) }, apierror.CodeRateLimitExceeded, apierror.StatusTooManyRequests},
+		{"UpstreamUnavailable", func() *apierror.Error { return apierror.UpstreamUnavailable("down", nil) }, apierror.CodeUpstreamUnavailable, apierror.StatusBadGateway},
+		{"UpstreamTimeout", func() *apierror.Error { return apierror.UpstreamTimeout("slow", nil) }, apierror.CodeUpstreamTimeout, apierror.StatusGatewayTimeout},
 		{"NotFound", func() *apierror.Error { return apierror.NotFound("session", "not found", nil) }, "SESSION_NOT_FOUND", apierror.StatusNotFound},
 		{"Conflict", func() *apierror.Error { return apierror.Conflict("user", "conflict", nil) }, "USER_CONFLICT", apierror.StatusConflict},
 		{"Internal", func() *apierror.Error { return apierror.Internal("oops", nil) }, apierror.CodeInternalError, apierror.StatusInternalServerError},

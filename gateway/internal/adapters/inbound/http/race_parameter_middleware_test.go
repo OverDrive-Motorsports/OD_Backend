@@ -28,34 +28,39 @@ func TestValidateRaceParameters(t *testing.T) {
 		wantStatus int
 	}{
 		{
-			name:       "allowed session dataset passes",
-			path:       "/v1/race-data/sessions/1/datasets/laps",
-			wantStatus: http.StatusOK,
-		},
-		{
 			name:       "championship replay catalog passes",
 			path:       "/v1/race-data/championships/f1/replays",
 			wantStatus: http.StatusOK,
 		},
 		{
-			name:       "unknown session dataset is rejected",
-			path:       "/v1/race-data/sessions/1/datasets/not-a-dataset",
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "allowed driver dataset passes",
-			path:       "/v1/race-data/sessions/1/drivers/44/telemetry",
+			name:       "allowed race action passes",
+			path:       "/v1/race-data/sessions/1/race/laps",
 			wantStatus: http.StatusOK,
 		},
 		{
-			name:       "unknown driver segment is rejected",
-			path:       "/v1/race-data/sessions/1/drivers/44/not-a-dataset",
+			name:       "unknown race action is rejected",
+			path:       "/v1/race-data/sessions/1/race/not-an-action",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "allowed telemetry action passes",
+			path:       "/v1/race-data/sessions/1/drivers/44/telemetry/speed",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "unknown telemetry action is rejected",
+			path:       "/v1/race-data/sessions/1/drivers/44/telemetry/not-an-action",
 			wantStatus: http.StatusBadRequest,
 		},
 		{
 			name:       "non-numeric driver number in path is rejected",
-			path:       "/v1/race-data/sessions/1/drivers/abc/telemetry",
+			path:       "/v1/race-data/sessions/1/drivers/abc/telemetry/speed",
 			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "removed legacy dataset route is left to the service (404 there)",
+			path:       "/v1/race-data/sessions/1/datasets/laps",
+			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "non-numeric driverNumber query is rejected",
@@ -94,7 +99,7 @@ func TestValidateRaceParameters_IgnoresNonGetPost(t *testing.T) {
 	})
 	handler := ValidateRaceParameters(next)
 
-	req := httptest.NewRequest(http.MethodDelete, "/v1/race-data/sessions/1/datasets/not-a-dataset", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/v1/race-data/sessions/1/race/not-an-action", nil)
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)

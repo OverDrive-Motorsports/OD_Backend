@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_stream_repository_test.go - Package prismaadapter source file for services/race-data-service/src/adapters/repository/prisma.
+## race_replay_repository_test.go - Package prismaadapter source file for services/race-data-service/src/adapters/repository/prisma.
 ##
 */
 
@@ -182,7 +182,7 @@ func TestAbsDuration(t *testing.T) {
 }
 
 // TestSafetyCarFromScope_PrismaAdapter mirrors usecases.TestSafetyCarFromScope for this package's
-// intentionally-duplicated copy (see race_stream.repository.go's doc comment on why it isn't
+// intentionally-duplicated copy (see race_replay.repository.go's doc comment on why it isn't
 // shared) - proving both copies agree on behavior.
 func TestSafetyCarFromScope_PrismaAdapter(t *testing.T) {
 	if got := safetyCarFromScope("Virtual", ""); got == nil || *got != "VSC" {

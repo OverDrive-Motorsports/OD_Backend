@@ -223,14 +223,14 @@ cars. That check is a single raw `EXISTS` query on the `sessionId` indexes
 `[]` when nothing is playable.
 
 **The replay** is a plain `GET` returning one JSON object, **streamed** so memory stays
-bounded whatever the session size. `race_replay_stream.usecase.go`'s `StreamReplay`:
+bounded whatever the session size. `race_replay.usecase.go`'s `StreamReplay`:
 
 1. the controller validates `sessionId` against `championship-service` (Example 2's
    pattern) and the optional `driverNumber`, `fromUtc`, `toUtc`;
 2. a replay slot is taken (at most `REPLAY_MAX_CONCURRENT` at once, `503` beyond);
 3. without a time window, a complete cached archive (`RaceArchive` and its
    `RaceDatasetChunk` rows) is served chunk by chunk when one exists;
-4. otherwise `race_stream.repository.go` is read **one driver at a time** for each of
+4. otherwise `race_replay.repository.go` is read **one driver at a time** for each of
    the six driver-scoped datasets (`telemetry`, `position`, `radio`, `pitStop`,
    `stint`, `lap`), then the two track-wide ones (`raceControl`, `weather`), each
    sorted by timestamp. Telemetry samples carry no lap number nor position:
@@ -309,9 +309,6 @@ The public routes follow the same shape rules:
 
 Known exceptions, kept for now and listed in the backlog:
 
-- race-data-service still serves a legacy facade (`/sessions/{id}`, `/sessions/{id}/datasets/...`,
-  `/drivers/{n}/{dataset}`, ...) with snake_case keys and `{count, data}` envelopes;
-  new clients should use `/race/*`, `/telemetry/*` and the championship routes.
 - A path that matches no route at all answers Go's default plain-text
   `404 page not found`, not the JSON envelope.
 

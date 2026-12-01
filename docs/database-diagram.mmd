@@ -20,10 +20,6 @@ userId
 name
 isDefault
 data (JSON layout)"]
-        UDS_CONNECTION["ProviderConnection (unused)
-userId
-providerId
-configJson"]
     end
 
     subgraph CHAMPIONSHIP_DB["championship-service database"]
@@ -82,23 +78,16 @@ RaceControlNotification
 RaceWeatherSample"]
         RD_MEDIA["Media
 OvertakeEvent
-TeamRadioMessage
-SessionDriverBroadcast"]
-        RD_HIGHLIGHT["RaceHighlight (unused)"]
+TeamRadioMessage"]
         RD_ARCHIVE["RaceArchive (replay cache)"]
         RD_CHUNK["RaceDatasetChunk (replay cache)"]
         RD_ARCHIVE --> RD_CHUNK
     end
 
     UDS_PRESET -. "userId" .-> AUTH_USER
-    UDS_CONNECTION -. "userId" .-> AUTH_USER
-    UDS_CONNECTION -. "providerId" .-> CH_PROVIDER
     RD_TIMING -. "sessionId" .-> CH_SESSION
     RD_FLOW -. "sessionId" .-> CH_SESSION
     RD_MEDIA -. "sessionId" .-> CH_SESSION
-    RD_MEDIA -. "driverId / driverNumber" .-> CH_DRIVER
-    RD_HIGHLIGHT -. "sessionId" .-> CH_SESSION
+    RD_MEDIA -. "driverNumber" .-> CH_DRIVER
     RD_ARCHIVE -. "sessionId" .-> CH_SESSION
 
-    classDef unused stroke-dasharray: 5 5,opacity:0.6
-    class UDS_CONNECTION,RD_HIGHLIGHT,RD_ARCHIVE,RD_CHUNK unused

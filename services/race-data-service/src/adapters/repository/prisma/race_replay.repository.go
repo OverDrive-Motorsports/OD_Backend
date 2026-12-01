@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_stream.repository.go - Package prismaadapter source file for services/race-data-service/src/adapters/repository/prisma.
+## race_replay.repository.go - Package prismaadapter source file for services/race-data-service/src/adapters/repository/prisma.
 ##
 */
 
@@ -21,15 +21,15 @@ import (
 	"overdrive/services/race-data-service/src/core/ports"
 )
 
-// RaceStreamRepository reads session-scoped historical samples, oldest first,
+// RaceReplayRepository reads session-scoped historical samples, oldest first,
 // backing the GET /sessions/{sessionId}/race/replay bulk dump.
-type RaceStreamRepository struct {
+type RaceReplayRepository struct {
 	client *db.PrismaClient
 }
 
-// NewRaceStreamRepository builds and returns a race stream repository with its required dependencies.
-func NewRaceStreamRepository(client *db.PrismaClient) *RaceStreamRepository {
-	return &RaceStreamRepository{client: client}
+// NewRaceReplayRepository builds and returns a race replay repository with its required dependencies.
+func NewRaceReplayRepository(client *db.PrismaClient) *RaceReplayRepository {
+	return &RaceReplayRepository{client: client}
 }
 
 // replayDriverNumbersQuery lists the drivers with driver-scoped samples in a session. It is raw
@@ -44,7 +44,7 @@ const replayDriverNumbersQuery = `SELECT DISTINCT d."driverNumber" FROM (` +
 	`) AS d ORDER BY d."driverNumber"`
 
 // ListReplayDriverNumbers returns every driver with at least one driver-scoped sample.
-func (r *RaceStreamRepository) ListReplayDriverNumbers(ctx context.Context, sessionID string) ([]int, error) {
+func (r *RaceReplayRepository) ListReplayDriverNumbers(ctx context.Context, sessionID string) ([]int, error) {
 	var rows []struct {
 		DriverNumber int `json:"driverNumber"`
 	}
@@ -69,7 +69,7 @@ func (r *RaceStreamRepository) ListReplayDriverNumbers(ctx context.Context, sess
 // Rather than a per-row lookup (one extra DB round trip per telemetry
 // sample), both tables are fetched once per call and matched via a
 // forward-only pointer walk against the already-ascending-sorted results.
-func (r *RaceStreamRepository) ListTelemetryFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RaceReplayTelemetryFrame, error) {
+func (r *RaceReplayRepository) ListTelemetryFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RaceReplayTelemetryFrame, error) {
 	telemetryParams := []db.RaceTelemetrySampleWhereParam{
 		db.RaceTelemetrySample.SessionID.Equals(sessionID),
 		db.RaceTelemetrySample.DriverNumber.Equals(driverNumber),
@@ -198,7 +198,7 @@ func absDuration(d time.Duration) time.Duration {
 // intentionally leaves the gap fields empty - recomputing gaps per tick would
 // require an extra interval lookup per sample, which isn't worth it for a V1
 // replay. Use GET /sessions/{sessionId}/race/position for gap-enriched data.
-func (r *RaceStreamRepository) ListPositionFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RacePosition, error) {
+func (r *RaceReplayRepository) ListPositionFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RacePosition, error) {
 	params := []db.RacePositionSampleWhereParam{
 		db.RacePositionSample.SessionID.Equals(sessionID),
 		db.RacePositionSample.DriverNumber.Equals(driverNumber),
@@ -229,9 +229,9 @@ func (r *RaceStreamRepository) ListPositionFrames(ctx context.Context, sessionID
 
 // ListRaceControlFrames returns race control events oldest-first for the
 // session. Not filtered by driver: flags/safety car/track status apply
-// track-wide, so they are always included in the stream regardless of the
+// track-wide, so they are always included in the replay regardless of the
 // `driverNumber` query param.
-func (r *RaceStreamRepository) ListRaceControlFrames(ctx context.Context, sessionID string, window domain.TimeWindow) ([]domain.RaceControlEvent, error) {
+func (r *RaceReplayRepository) ListRaceControlFrames(ctx context.Context, sessionID string, window domain.TimeWindow) ([]domain.RaceControlEvent, error) {
 	params := []db.RaceControlEventWhereParam{db.RaceControlEvent.SessionID.Equals(sessionID)}
 	if window.From != nil {
 		params = append(params, db.RaceControlEvent.DateUtc.Gte(db.DateTime(*window.From)))
@@ -284,7 +284,7 @@ func safetyCarFromScope(scope string, category string) *string {
 // ListWeatherFrames returns all weather samples for a session, oldest first.
 // Never filtered by driver - weather is track-wide, matching
 // GET /race/weather not taking a driverNumber param either.
-func (r *RaceStreamRepository) ListWeatherFrames(ctx context.Context, sessionID string, window domain.TimeWindow) ([]domain.RaceWeatherSample, error) {
+func (r *RaceReplayRepository) ListWeatherFrames(ctx context.Context, sessionID string, window domain.TimeWindow) ([]domain.RaceWeatherSample, error) {
 	params := []db.RaceWeatherSampleWhereParam{db.RaceWeatherSample.SessionID.Equals(sessionID)}
 	if window.From != nil {
 		params = append(params, db.RaceWeatherSample.DateUtc.Gte(db.DateTime(*window.From)))
@@ -323,7 +323,7 @@ func (r *RaceStreamRepository) ListWeatherFrames(ctx context.Context, sessionID 
 // scoped to a single driver. dateUtc is nullable on TeamRadioMessage - a
 // message with no recorded timestamp cannot be placed on the replay
 // timeline, so it is skipped rather than guessed at.
-func (r *RaceStreamRepository) ListRadioFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RaceRadioMessage, error) {
+func (r *RaceReplayRepository) ListRadioFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]domain.RaceRadioMessage, error) {
 	params := []db.TeamRadioMessageWhereParam{
 		db.TeamRadioMessage.SessionID.Equals(sessionID),
 		db.TeamRadioMessage.DriverNumber.Equals(driverNumber),
@@ -352,7 +352,7 @@ func (r *RaceStreamRepository) ListRadioFrames(ctx context.Context, sessionID st
 // single driver. dateUtc is nullable on RacePitStop - a pit stop with no
 // recorded timestamp cannot be placed on the replay timeline, so it is
 // skipped rather than guessed at.
-func (r *RaceStreamRepository) ListPitStopFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayPitStopFrame, error) {
+func (r *RaceReplayRepository) ListPitStopFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayPitStopFrame, error) {
 	params := []db.RacePitStopWhereParam{
 		db.RacePitStop.SessionID.Equals(sessionID),
 		db.RacePitStop.DriverNumber.Equals(driverNumber),
@@ -388,14 +388,14 @@ func (r *RaceStreamRepository) ListPitStopFrames(ctx context.Context, sessionID 
 // stintNumber/lapStart/lapEnd/compound/tyreAgeLapsStart) - see
 // ports.RaceReplayStintFrame for why this approximation was chosen. Stints
 // missing lapStart, or whose lapStart lap has no recorded dateStartUtc, are
-// skipped from the stream entirely rather than placed with a guessed time.
+// skipped from the replay entirely rather than placed with a guessed time.
 //
 // The lap-start lookup is built once per call (all of the session's/driver's
 // laps fetched in a single query and indexed by driverNumber+lapNumber) so
 // this stays O(1) DB round trips regardless of stint count, following the
 // same "fetch once, index in memory" approach as nearestLocation/
 // currentLapNumber above for telemetry.
-func (r *RaceStreamRepository) ListStintFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayStintFrame, error) {
+func (r *RaceReplayRepository) ListStintFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayStintFrame, error) {
 	stintParams := []db.RaceStintWhereParam{
 		db.RaceStint.SessionID.Equals(sessionID),
 		db.RaceStint.DriverNumber.Equals(driverNumber),
@@ -468,7 +468,7 @@ func (r *RaceStreamRepository) ListStintFrames(ctx context.Context, sessionID st
 // has actually finished, so the event fires then rather than at lap start.
 // Laps missing dateStartUtc or lapDurationSec (both nullable in the schema)
 // are skipped rather than emitted with a guessed or zero timestamp.
-func (r *RaceStreamRepository) ListLapFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayLapFrame, error) {
+func (r *RaceReplayRepository) ListLapFrames(ctx context.Context, sessionID string, driverNumber int, window domain.TimeWindow) ([]ports.RaceReplayLapFrame, error) {
 	params := []db.RaceLapWhereParam{
 		db.RaceLap.SessionID.Equals(sessionID),
 		db.RaceLap.DriverNumber.Equals(driverNumber),

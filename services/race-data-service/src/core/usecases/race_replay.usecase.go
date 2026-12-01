@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_replay_stream.usecase.go - Package usecases source file for services/race-data-service/src/core/usecases.
+## race_replay.usecase.go - Package usecases source file for services/race-data-service/src/core/usecases.
 ##
 */
 
@@ -24,17 +24,17 @@ import (
 // samples of one dataset in memory, caps the number of replays built at once, and caches full
 // dumps so a session is read from the sample tables once.
 type RaceReplayUseCase struct {
-	repository ports.RaceStreamRepository
+	repository ports.RaceReplayRepository
 	cache      ports.ReplayCache
 	client     ports.ChampionshipClient
 	slots      chan struct{}
 	cacheSlots chan struct{}
 }
 
-// NewRaceReplayStreamUseCase builds the replay use case. cache may be nil (no caching);
+// NewRaceReplayUseCase builds the replay use case. cache may be nil (no caching);
 // maxBuilds bounds the replays built from the sample tables at once and maxCacheReads the
 // cached replays served at once (each at least 1).
-func NewRaceReplayStreamUseCase(repository ports.RaceStreamRepository, cache ports.ReplayCache, client ports.ChampionshipClient, maxBuilds int, maxCacheReads int) *RaceReplayUseCase {
+func NewRaceReplayUseCase(repository ports.RaceReplayRepository, cache ports.ReplayCache, client ports.ChampionshipClient, maxBuilds int, maxCacheReads int) *RaceReplayUseCase {
 	return &RaceReplayUseCase{
 		repository: repository,
 		cache:      cache,
