@@ -68,6 +68,9 @@ Run the gateway:
 go run ./gateway
 ```
 
+Each one needs its variables (its `.env` from its template, Postgres running, a generated Prisma
+client): see "Run one service outside Docker" in `docs/getting-started.md`.
+
 Every service exposes:
 
 - `GET /health`
@@ -126,6 +129,8 @@ URLs). Upgrading a checkout that already has a database: see "Upgrading an exist
 | `INTERNAL_INGESTION_TOKEN` | `ingestion-service`, `championship-service`, `race-data-service` | **required**, at least 32 bytes - protects `POST /internal/ingestion/batches` (sent by the ingestion dispatcher in `X-Internal-Token`) |
 | `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` / `GOOGLE_OAUTH_REDIRECT_URL` | `auth-service` | optional: Google sign-in, disabled when empty |
 | `OVERDRIVE_IMAGE_TAG` | Compose | optional: tag of the built images (default `local`) |
+| `POSTGRES_HOST_PORT` / `GATEWAY_HOST_PORT` | Compose, `tools/prisma.sh` | optional: host ports published for Postgres and the gateway (default `5432`, `3000`), to change when a port is already taken |
+| `HOST_UID` / `HOST_GID` | Compose | optional: host user of the schema sync jobs and the development override, so the files they write are not root-owned (default `1000:1000`) |
 
 ## Database setup
 
@@ -199,7 +204,7 @@ tools/prisma.sh race-data studio --port 5556
 
 The script uses the schema's `*_DATABASE_URL` when it is set (environment, then the service
 `.env`); otherwise it builds the URL from `POSTGRES_USER` / `POSTGRES_PASSWORD` in the root
-`.env` for `localhost:5432`. The `.env` files are parsed, never executed.
+`.env` for `localhost` on `POSTGRES_HOST_PORT` (default `5432`). The `.env` files are parsed, never executed.
 
 ## Ingestion quick start
 

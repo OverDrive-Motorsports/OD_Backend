@@ -44,3 +44,14 @@ type TelemetryIntervals struct {
 	GapAhead     *string   `json:"gapAhead"`
 	Timestamp    time.Time `json:"timestamp"`
 }
+
+// drsOpenThreshold is the lowest OpenF1 `drs` value meaning the flap is open. OpenF1 (from
+// FastF1) documents 0 and 1 as off, 8 as detected (eligible once in the activation zone), and 10,
+// 12 and 14 as on; 2, 3 and 9 are unknown and read as closed.
+const drsOpenThreshold = 10
+
+// DRSOpen reports whether an OpenF1 car_data `drs` value means the DRS flap is open. It is the
+// single rule behind `drsActive` in every telemetry and stream response; a missing value is 0.
+func DRSOpen(drsState int) bool {
+	return drsState >= drsOpenThreshold
+}

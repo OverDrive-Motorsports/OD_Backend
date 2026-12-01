@@ -333,3 +333,36 @@ func TestSessionSeasonYear(t *testing.T) {
 		t.Fatalf("expected the current year without a start time, got %d", got)
 	}
 }
+
+// TestDriverIdentity_UsesResolvedChampionship proves driver IDs take the provider and
+// championship the batch is stored under, so a non-F1 championship gets its own IDs instead of
+// a hard-coded "f1" segment, and the external key is returned alongside.
+func TestDriverIdentity_UsesResolvedChampionship(t *testing.T) {
+	row := map[string]any{"driver_number": 63}
+
+	id, extKey := driverIdentity("openf1", "f1", row)
+	if id != "openf1:f1:driver:63" || extKey != "63" {
+		t.Fatalf("f1 driver = (%q, %q), want (openf1:f1:driver:63, 63)", id, extKey)
+	}
+
+	id, extKey = driverIdentity("acme", "f2", row)
+	if id != "acme:f2:driver:63" || extKey != "63" {
+		t.Fatalf("f2 driver = (%q, %q), want (acme:f2:driver:63, 63)", id, extKey)
+	}
+}
+
+// TestTeamIdentity_UsesResolvedChampionship proves team IDs take the provider and championship
+// the batch is stored under, the same way as driver IDs.
+func TestTeamIdentity_UsesResolvedChampionship(t *testing.T) {
+	row := map[string]any{"team_name": "Red Bull Racing"}
+
+	id, extKey := teamIdentity("openf1", "f1", row)
+	if id != "openf1:f1:team:red-bull-racing" || extKey != "red-bull-racing" {
+		t.Fatalf("f1 team = (%q, %q), want (openf1:f1:team:red-bull-racing, red-bull-racing)", id, extKey)
+	}
+
+	id, _ = teamIdentity("acme", "f2", row)
+	if id != "acme:f2:team:red-bull-racing" {
+		t.Fatalf("f2 team = %q, want acme:f2:team:red-bull-racing", id)
+	}
+}

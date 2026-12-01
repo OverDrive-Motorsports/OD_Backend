@@ -130,7 +130,7 @@ func (r *RaceReplayRepository) ListTelemetryFrames(ctx context.Context, sessionI
 			X:               x,
 			Y:               y,
 			Z:               z,
-			DrsActive:       drsState >= 10,
+			DrsActive:       domain.DRSOpen(drsState),
 			Timestamp:       sampleTime,
 		})
 	}

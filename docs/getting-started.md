@@ -79,6 +79,14 @@ services and `gateway` in the right order (each waits for its dependencies to be
 healthy). To run from the mounted sources instead, add the development override:
 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`.
 
+A fresh clone needs nothing more: the generated Prisma clients are not committed, the images
+generate them at build time and the development override at each start. The schema sync jobs
+and the development override run as your host user (`HOST_UID`/`HOST_GID` in `.env`, default
+`1000:1000`), so the files they write into the repository are not owned by root.
+
+If `5432` or `3000` is already taken on your machine, see "Port already in use" in the
+troubleshooting section.
+
 Check everything is up:
 
 ```bash
@@ -234,7 +242,53 @@ tools/prisma.sh race-data studio --port 5556
 
 Then open `http://localhost:5555` and `http://localhost:5556` in a browser.
 
-## 7. Stop the stack
+## 7. Run one service outside Docker (optional)
+
+To debug a service or the gateway with `go run`, keep Postgres and the other services in
+Compose and run that one binary on the host. Every command runs **from the repository root**:
+the binaries look for `.env` files relative to the current directory.
+
+1. Start Postgres and push the service's schema (the `*-dbsync` job starts Postgres too), then
+   stop the Compose container of the service you are replacing so its port is free:
+   ```bash
+   docker compose up -d auth-dbsync
+   docker compose stop auth-service
+   ```
+2. Generate its Prisma client (auth, user-data, championship and race-data only), once after a
+   clone, a branch switch or a schema change:
+   ```bash
+   (cd services/auth-service && go run github.com/steebchen/prisma-client-go generate --schema resources/schema.prisma)
+   ```
+3. Create its own `.env` from its template and fill the database URL with `POSTGRES_USER` /
+   `POSTGRES_PASSWORD` from the root `.env` (and `POSTGRES_HOST_PORT` if you changed it):
+   ```bash
+   cp services/auth-service/.env.template services/auth-service/.env
+   ```
+   A service also reads the root `.env`, whose values win: the secrets (`AUTH_JWT_SECRET`,
+   `INTERNAL_INGESTION_TOKEN`) come from there, the service file only adds its own port, database
+   URL and upstream URLs.
+4. Run it:
+   ```bash
+   go run ./services/auth-service
+   ```
+
+The gateway reads only `gateway/.env`, not the root one: copy `gateway/.env.template` to
+`gateway/.env`, fill `GATEWAY_AUTH_TOKEN` and `AUTH_JWT_SECRET` with the values of the root
+`.env`, stop the Compose gateway (`docker compose stop gateway`) and run `go run ./gateway`. Its
+default upstream URLs (`http://localhost:3001` to `3005`) reach the services whether they run
+in Compose (published on `127.0.0.1`) or on the host.
+
+The containers left in Compose cannot reach a binary on the host: they call each other by
+service name (`http://championship-service:3003`), and the one you stopped is gone. A service run
+on the host therefore answers only on its own `localhost` port. To call it through the gateway,
+run the gateway on the host as well; and run on the host every service that calls it too
+(race-data and ingestion call championship, ingestion calls race-data), otherwise their calls
+fail with `502` or `UPSTREAM_UNAVAILABLE`.
+
+Variables exported in your shell win over every `.env` file, e.g.
+`HTTP_PORT=3101 go run ./services/auth-service`.
+
+## 8. Stop the stack
 
 ```bash
 docker compose down
@@ -261,3 +315,23 @@ Data persists in a Docker volume (`overdrive-postgres-data`) between restarts -
   `docker compose restart <service-name>` is enough (no hot reload).
 - **A service seems stuck on startup**: check `docker compose logs -f <service>` -
   healthchecks have a 60s grace period before Compose gives up on them.
+- **Port already in use** (`Bind for 127.0.0.1:5432 failed: port is already allocated`, or
+  `address already in use`): something on your machine already listens on that port, usually a
+  local Postgres on `5432` or another dev server on `3000`. Either stop it (`sudo systemctl stop
+  postgresql` on most Linux distributions), or move the published port in your root `.env`,
+  which git ignores, never in `docker-compose.yml`:
+  ```env
+  POSTGRES_HOST_PORT=5433
+  GATEWAY_HOST_PORT=3100
+  ```
+  then `docker compose up -d`. Only the host side changes: the services still reach Postgres on
+  `postgres:5432` inside Compose. `tools/prisma.sh` follows `POSTGRES_HOST_PORT`; a service run
+  with `go run` needs the new port in its database URL, and every `curl` in this guide then
+  targets `http://localhost:3100`.
+- **`permission denied` on `resources/db` or `go.work.sum`, or files owned by root in the
+  repository**: they were written by containers that ran as root before the schema jobs and the
+  development override switched to your user. Give them back once:
+  `sudo chown -R "$(id -u):$(id -g)" .`. If your user is not `1000:1000`, set `HOST_UID` and `HOST_GID`
+  in the root `.env` (`id -u`, `id -g`).
+- **`package .../resources/db is not in std`** with `go run` or `go build` on the host: the
+  service's Prisma client is not generated, see step 2 of "Run one service outside Docker".
