@@ -17,22 +17,6 @@ generator db {
 }
 
 //-------------------------
-// External Provider Links
-//-------------------------
-model ProviderConnection {
-  id         String   @id @default(uuid())
-  userId     String
-  providerId String
-  configJson Json
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-
-  @@unique([userId, providerId])
-  @@index([userId])
-  @@index([providerId])
-}
-
-//-------------------------
 // User Layout Presets
 //-------------------------
 // A preset is one saved AR/VR layout. `data` is the layout document produced by the client

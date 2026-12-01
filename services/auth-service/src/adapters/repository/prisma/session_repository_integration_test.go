@@ -224,9 +224,6 @@ func TestIntegrationAddOAuthUser_CreatesUserAndLink(t *testing.T) {
 	if err != nil || linked == nil || linked.ID != user.ID {
 		t.Fatalf("GetUserByOAuthAccount = %v, %v; want %s", linked, err, user.ID)
 	}
-	if other, err := repo.GetUserByOAuthAccount(ctx, domain.OAuthProviderF1TV, subject); err != nil || other != nil {
-		t.Fatalf("same subject on another provider = %v, %v; want nil, nil", other, err)
-	}
 	byEmail, err := repo.GetUserByEmail(ctx, email)
 	if err != nil || byEmail == nil || byEmail.ID != user.ID || !byEmail.UsesOAuth {
 		t.Fatalf("GetUserByEmail = %+v, %v", byEmail, err)

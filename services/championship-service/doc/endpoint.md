@@ -47,7 +47,6 @@ All responses are **camelCase** JSON. List endpoints return **bare JSON arrays**
 - `GET /sessions/{sessionId}/teams`
 - `GET /sessions/{sessionId}/datasets/{dataset}`
 - `GET /sessions/{sessionId}/standings` (query: `driverNumber`) - generic standings (currently backed by session race results)
-- `GET /sessions/{sessionId}/standings/race` - deprecated alias of `/standings`, kept for backward compatibility with existing internal consumers
 - `GET /sessions/{sessionId}/broadcast`
 - `GET /drivers/{driverNumber}/profile` (query: `championshipCode`) - global, session-independent driver profile
 

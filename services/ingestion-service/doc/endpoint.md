@@ -69,15 +69,15 @@ Triggers a manual OpenF1 ingestion batch.
 | `starting_grid` | `championship-service` | `StartingGridRow` |
 | `championship_drivers` | `championship-service` | `DriverChampionshipStanding` |
 | `championship_teams` | `championship-service` | `TeamChampionshipStanding` |
-| `laps` | `race-data-service` | `RaceLap`, `SessionDriverBroadcast` |
-| `car_data` | `race-data-service` | `RaceTelemetrySample`, `SessionDriverBroadcast` |
-| `location` | `race-data-service` | `RaceLocationSample`, `SessionDriverBroadcast` |
-| `position` | `race-data-service` | `RacePositionSample`, `SessionDriverBroadcast` |
-| `intervals` | `race-data-service` | `RaceIntervalSample`, `SessionDriverBroadcast` |
-| `stints` | `race-data-service` | `RaceStint`, `SessionDriverBroadcast` |
-| `pit` | `race-data-service` | `RacePitStop`, `SessionDriverBroadcast` |
+| `laps` | `race-data-service` | `RaceLap` |
+| `car_data` | `race-data-service` | `RaceTelemetrySample` |
+| `location` | `race-data-service` | `RaceLocationSample` |
+| `position` | `race-data-service` | `RacePositionSample` |
+| `intervals` | `race-data-service` | `RaceIntervalSample` |
+| `stints` | `race-data-service` | `RaceStint` |
+| `pit` | `race-data-service` | `RacePitStop` |
 | `weather` | `race-data-service` | `RaceWeatherSample` |
-| `team_radio` | `race-data-service` | `TeamRadioMessage`, `SessionDriverBroadcast` |
+| `team_radio` | `race-data-service` | `TeamRadioMessage` |
 | `overtakes` | `race-data-service` | `OvertakeEvent` |
 | `race_control` | `race-data-service` | `RaceControlEvent` |
 

@@ -93,7 +93,7 @@ Service ports, reachable from the host only:
 | --- | ---: | --- | --- |
 | `user-data-service` | `3002` | `/presets` (user JWT required), health | none |
 | `championship-service` | `3003` | catalog and health endpoints | `POST /internal/ingestion/batches` |
-| `race-data-service` | `3004` | read facade and health endpoints | `POST /internal/ingestion/batches` |
+| `race-data-service` | `3004` | race data, telemetry, replay and health endpoints | `POST /internal/ingestion/batches` |
 | `ingestion-service` | `3005` | `POST /providers/openf1/ingestions`, health | none |
 
 The `/internal/ingestion/batches` endpoints are service-to-service endpoints. They require the

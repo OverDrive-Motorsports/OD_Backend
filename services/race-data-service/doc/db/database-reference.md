@@ -2,23 +2,14 @@
 
 ## Overview
 
-This database stores normalized race read models, telemetry samples, race events, media-oriented data, and archived export datasets for `race-data-service`.
-
-## Enum reference
-
-### `ArchiveMode`
-
-| Value | Description | Example usage |
-| --- | --- | --- |
-| `full` | Archive generated for the complete session dataset | Export all race datasets for a Grand Prix |
-| `driver_focused` | Archive generated for one specific driver view | Export only telemetry and incidents for driver `1` |
+This database stores normalized race read models, telemetry samples, race events, team radio, and the replay cache for `race-data-service`.
 
 ## Data domains
 
 - timing and telemetry
 - race flow and incidents
-- highlights and broadcast
-- archived datasets
+- overtakes and team radio
+- replay cache
 
 ## Relationship
 
@@ -178,17 +169,6 @@ wake its `POST /race/control` long-poll waiters. Rows are deleted 5 minutes afte
 | `raw` | `Json` | Yes | None | Raw weather payload | `{"trackStatus":"dry"}` |
 | `createdAt` | `DateTime` | Yes | Default `now()` | Creation timestamp | `YYYY-MM-DDThh:mm:ss.sssZ` |
 
-### `RaceHighlight`
-
-| Field | Type | Required | Constraints | Description | Example |
-| --- | --- | --- | --- | --- | --- |
-| `id` | `String` | Yes | Primary key, UUID, default generated | Unique identifier of the highlight | `1fd20367-3317-4e47-b644-283ff7872ec2` |
-| `sessionId` | `String` | Yes | Indexed | Session identifier | `session_2026_miami_race` |
-| `timestampMs` | `Int` | Yes | None | Highlight timestamp in milliseconds from session start | `5320000` |
-| `type` | `String` | Yes | `varchar(50)` | Highlight category | `overtake` |
-| `summary` | `String` | Yes | None | Human-readable summary of the highlight | `Driver 1 overtakes driver 16 for the lead` |
-| `metadata` | `Json` | Yes | None | Extra structured metadata attached to the highlight | `{"drivers":[1,16],"corner":"Turn 11"}` |
-
 ### `OvertakeEvent`
 
 | Field | Type | Required | Constraints | Description | Example |
@@ -215,17 +195,6 @@ wake its `POST /race/control` long-poll waiters. Rows are deleted 5 minutes afte
 | `raw` | `Json` | Yes | None | Raw provider payload | `{"channel":"team_radio"}` |
 | `createdAt` | `DateTime` | Yes | Default `now()` | Creation timestamp | `YYYY-MM-DDThh:mm:ssZ` |
 
-### `SessionDriverBroadcast`
-
-| Field | Type | Required | Constraints | Description | Example |
-| --- | --- | --- | --- | --- | --- |
-| `id` | `String` | Yes | Primary key, UUID, default generated | Unique identifier of the broadcast link row | `5f836e95-6620-4dab-b913-3f1e15f31b84` |
-| `sessionId` | `String` | Yes | Unique with `driverId`, indexed | Session identifier | `session_2026_miami_race` |
-| `driverId` | `String` | Yes | Unique with `sessionId`, indexed | Internal driver identifier used by the app | `driver_1` |
-| `broadcastUrl` | `String` | Yes | `varchar(255)` | Video or stream URL for the driver's onboard feed | `https://stream.example.com/onboard/1` |
-| `createdAt` | `DateTime` | Yes | Default `now()` | Creation timestamp | `YYYY-MM-DDThh:mm:ssZ` |
-| `updatedAt` | `DateTime` | Yes | Auto-updated | Last update timestamp | `YYYY-MM-DDThh:mm:ssZ` |
-
 ### `RaceArchive`
 
 Replay cache: one archive per session holds a full `GET /race/replay` dump split into chunks.
@@ -236,11 +205,10 @@ and deleted by any ingestion into the session.
 | --- | --- | --- | --- | --- | --- |
 | `id` | `String` | Yes | Primary key, UUID, default generated | Unique identifier of the archive | `98c9f3fd-5305-4af5-b5c0-790c8fe3d4ff` |
 | `sessionId` | `String` | Yes | Indexed with `generatedAt` | Session identifier covered by the archive | `session_2026_miami_race` |
-| `mode` | `ArchiveMode` | Yes | Default `full` | Archive generation mode | `driver_focused` |
 | `generatedAt` | `DateTime` | Yes | Default `now()` | Timestamp when the archive was generated | `YYYY-MM-DDThh:mm:ssZ` |
 | `sourceMeetingKey` | `Int?` | No | Indexed with `sourceSessionKey` | Upstream meeting identifier | `1205` |
 | `sourceSessionKey` | `Int?` | No | Indexed with `sourceMeetingKey` | Upstream session identifier | `8892` |
-| `sourceDriverNumber` | `Int?` | No | None | Optional driver number for driver-focused archives | `1` |
+| `sourceDriverNumber` | `Int?` | No | None | Not written by the replay cache (always null) | `1` |
 | `metadata` | `Json` | Yes | None | Archive state; `complete` is `true` once every chunk is written | `{"complete":true}` |
 | `counts` | `Json` | Yes | None | Aggregate counts per exported dataset | `{"laps":57,"telemetrySamples":45000}` |
 | `fetchErrors` | `Json?` | No | None | Optional fetch or generation errors | `{"teamRadio":"timeout"}` |

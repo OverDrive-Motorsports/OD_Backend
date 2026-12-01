@@ -55,7 +55,6 @@ model OAuthAccount {
 
 enum ProviderType {
   GOOGLE @map("Google")
-  F1TV   @map("F1TV")
 }
 
 model AuthSession {

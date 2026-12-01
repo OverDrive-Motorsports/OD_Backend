@@ -29,7 +29,7 @@ var errArchiveGone = errors.New("replay archive no longer exists")
 // An archive is servable once its metadata says complete. Chunk ids and rows are read as text:
 // the raw query result does not decode BigInt and large jsonb values into Go types reliably.
 const (
-	findCompleteArchiveQuery = `SELECT "id" FROM "RaceArchive" WHERE "sessionId" = $1 AND "mode" = 'full' AND ("metadata"->>'complete') = 'true' ORDER BY "generatedAt" DESC LIMIT 1`
+	findCompleteArchiveQuery = `SELECT "id" FROM "RaceArchive" WHERE "sessionId" = $1 AND ("metadata"->>'complete') = 'true' ORDER BY "generatedAt" DESC LIMIT 1`
 	listArchiveChunksQuery   = `SELECT "id"::text AS "id", "dataset", "driverNumber" FROM "RaceDatasetChunk" WHERE "archiveId" = $1 ORDER BY "chunkIndex"`
 	chunkRowsQuery           = `SELECT "rows"::text AS "rows" FROM "RaceDatasetChunk" WHERE "id" = $1::bigint`
 	lockSessionArchivesQuery = `SELECT pg_advisory_xact_lock(hashtextextended('replay-archive:' || $1::text, 0))`

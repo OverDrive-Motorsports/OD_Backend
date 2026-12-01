@@ -67,7 +67,7 @@ curl -i -H "Authorization: Bearer ${TOKEN}" \
   http://localhost:3000/v1/championship/championships
 
 curl -i -H "Authorization: Bearer ${TOKEN}" \
-  http://localhost:3000/v1/race-data/championships
+  http://localhost:3000/v1/race-data/championships/f1/replays
 ```
 
 Dataset validation examples:
@@ -77,7 +77,7 @@ curl -i -H "Authorization: Bearer ${TOKEN}" \
   http://localhost:3000/v1/championship/sessions/123/datasets/not_allowed
 
 curl -i -H "Authorization: Bearer ${TOKEN}" \
-  http://localhost:3000/v1/race-data/sessions/123/drivers/not_a_number/profile
+  http://localhost:3000/v1/race-data/sessions/123/drivers/not_a_number/telemetry/speed
 ```
 
 ## Routes
@@ -119,10 +119,7 @@ Additional route-specific validation:
 - `/v1/championship/sessions/{sessionId}/datasets/{dataset}` validates dataset enum at gateway edge
 - `/v1/championship/drivers/{driverNumber}/profile` validates `driverNumber` is a positive integer
 - `/v1/championship/*?driverNumber=` validates the `driverNumber` query parameter is a positive integer when present
-- `/v1/race-data/sessions/{sessionId}/datasets/{dataset}` validates race dataset enum at gateway edge
-- `/v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/{segment}` validates `segment` (driver dataset or `profile`/`broadcast`) at gateway edge
 - `/v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/...` validates `driverNumber` is a positive integer
-- `/v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/laps/{lapNumber}/location` validates `lapNumber` is a positive integer
 - `/v1/race-data/sessions/{sessionId}/race/{action}` validates `action` against the allowed race-live sub-resources (`position`, `laps`, `stints`, `pitstops`, `control`, `weather`, `radio`); `control` is a `POST` (long-poll) route, all others are `GET`
 - `/v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/telemetry/{action}` validates `action` against the allowed telemetry sub-resources (`speed`, `engine`, `location`, `intervals`)
 - `/v1/race-data/*?driverNumber=` and `?lapNumber=` validate those query parameters are positive integers when present

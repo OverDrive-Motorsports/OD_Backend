@@ -110,7 +110,6 @@ Response bodies are camelCase JSON; list endpoints return bare arrays (`[...]`),
 | `GET /v1/championship/sessions/{sessionId}/teams` | `GET /sessions/{sessionId}/teams` |
 | `GET /v1/championship/sessions/{sessionId}/broadcast` | `GET /sessions/{sessionId}/broadcast` |
 | `GET /v1/championship/sessions/{sessionId}/standings` | `GET /sessions/{sessionId}/standings` (query: `driverNumber`) |
-| `GET /v1/championship/sessions/{sessionId}/standings/race` | `GET /sessions/{sessionId}/standings/race` (deprecated alias) |
 | `GET /v1/championship/drivers/{driverNumber}/profile` | `GET /drivers/{driverNumber}/profile` (query: `championshipCode`) |
 
 ### Datasets
@@ -135,75 +134,19 @@ If `{dataset}` is not in this list, gateway returns:
 
 All routes below are exposed by gateway under `/v1/race-data/*` and proxied to `race-data-service`.
 
-### Catalog
+The championship catalog is only served under `/v1/championship/*`. The former
+race-data read facade (`/championships`, `/events/*`, `/sessions/{sessionId}`,
+`/metadata`, `/drivers`, `/teams`, `/datasets/{dataset}`, `/standings/race`,
+`/broadcast`, `/weather`, `/facts`, `/drivers/{driverNumber}/{profile|broadcast|dataset}`,
+`/drivers/{driverNumber}/laps/{lapNumber}/location`) was removed: those paths reach
+race-data-service and answer a plain-text `404 page not found`. The replacement of each one is listed in
+`services/race-data-service/doc/endpoint.md` ("Removed legacy routes").
+
+### Replay catalog
 
 | Gateway | Upstream |
 | --- | --- |
-| `GET /v1/race-data/championships` | `GET /championships` |
-| `GET /v1/race-data/championships/{code}/events` | `GET /championships/{code}/events` |
 | `GET /v1/race-data/championships/{code}/replays` | `GET /championships/{code}/replays` (playable replays, newest first, see race-data `doc/endpoint.md`) |
-| `GET /v1/race-data/events/{eventId}` | `GET /events/{eventId}` |
-| `GET /v1/race-data/events/{eventId}/sessions` | `GET /events/{eventId}/sessions` |
-
-### Session Metadata And References
-
-| Gateway | Upstream |
-| --- | --- |
-| `GET /v1/race-data/sessions/{sessionId}` | `GET /sessions/{sessionId}` |
-| `GET /v1/race-data/sessions/{sessionId}/metadata` | `GET /sessions/{sessionId}/metadata` |
-| `GET /v1/race-data/sessions/{sessionId}/drivers` | `GET /sessions/{sessionId}/drivers` |
-| `GET /v1/race-data/sessions/{sessionId}/teams` | `GET /sessions/{sessionId}/teams` |
-
-### Session Data And Shortcuts
-
-| Gateway | Upstream |
-| --- | --- |
-| `GET /v1/race-data/sessions/{sessionId}/datasets/{dataset}` | `GET /sessions/{sessionId}/datasets/{dataset}` (query: `limit`, `offset`, see Pagination below) |
-| `GET /v1/race-data/sessions/{sessionId}/standings/race` | `GET /sessions/{sessionId}/standings/race` |
-| `GET /v1/race-data/sessions/{sessionId}/broadcast` | `GET /sessions/{sessionId}/broadcast` |
-| `GET /v1/race-data/sessions/{sessionId}/weather` | `GET /sessions/{sessionId}/weather` |
-| `GET /v1/race-data/sessions/{sessionId}/facts` | `GET /sessions/{sessionId}/facts` |
-
-Gateway validates `{dataset}` for this route against:
-
-- `laps`
-- `car_data`
-- `telemetry`
-- `location`
-- `position`
-- `intervals`
-- `stints`
-- `pit`
-- `pit_stops`
-- `weather`
-- `team_radio`
-- `overtakes`
-- `race_control`
-- `session_result`
-- `starting_grid`
-- `championship_drivers`
-- `championship_teams`
-
-### Driver
-
-| Gateway | Upstream |
-| --- | --- |
-| `GET /v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/profile` | `GET /sessions/{sessionId}/drivers/{driverNumber}/profile` |
-| `GET /v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/broadcast` | `GET /sessions/{sessionId}/drivers/{driverNumber}/broadcast` |
-| `GET /v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/{dataset}` | `GET /sessions/{sessionId}/drivers/{driverNumber}/{dataset}` (query: `limit`, `offset`) |
-| `GET /v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/laps/{lapNumber}/location` | `GET /sessions/{sessionId}/drivers/{driverNumber}/laps/{lapNumber}/location` |
-
-Supported driver datasets on `/drivers/{driverNumber}/{dataset}`:
-
-- `laps`
-- `telemetry`
-- `location`
-- `position`
-- `intervals`
-- `stints`
-- `pit`
-- `radio`
-- `result`
 
 ### Live Race (public contract, camelCase, validated)
 
@@ -248,38 +191,26 @@ lap's recorded start time, `RaceStint` has no timestamp column at all) and
 `services/race-data-service/doc/endpoint.md` for the full per-dataset
 breakdown and payload shapes.
 
-Note: this route used to be a Server-Sent Events stream
-(`/race/replay/stream`, paced by a `speed` query param). It was replaced by
-this plain-JSON bulk dump, no more SSE, pacing, or `speed` param. The
-gateway's SSE flush-passthrough fix on `statusRecorder`
-(`logging_middleware.go`'s explicit `Flush()` forwarding, see below) and its
-regression test (`flush_passthrough_test.go`) were left in place even though no
-current route uses SSE, since they're harmless and directly reusable if a
-streaming endpoint is added again in the future.
+#### Flush passthrough (needed by the streamed replay)
 
-#### SSE flush-passthrough (kept for future streaming endpoints)
-
-Go's `httputil.ReverseProxy` auto-detects `Content-Type: text/event-stream`
-(and any response with unknown `Content-Length`) and flushes immediately
-regardless of `FlushInterval`, no gateway config change is needed for that
-part. However, `RequestLogger`'s `statusRecorder` (`logging_middleware.go`)
-wraps the response writer to capture the status code, and embedding the
-`http.ResponseWriter` **interface** only promotes the methods declared on
-that interface (`Header`/`Write`/`WriteHeader`), it does **not** promote
-`Flush()`, which belongs to the separate `http.Flusher` interface, even
-though the concrete writer underneath implements it. Left unfixed, this
-silently breaks SSE through the gateway: frames buffer until the whole
-response completes instead of arriving incrementally, even though hitting
-the upstream service directly works fine. `statusRecorder` has an explicit
-`Flush()` that type-asserts and forwards to the underlying writer. **Any
-future ResponseWriter wrapper added to this package's middleware chain needs
-the same explicit forwarding** (`Flush`, and `Hijack`/`Push`/etc. if ever
-needed), this is not automatic from Go's embedding rules. Verified with
-`gateway/internal/adapters/inbound/http/flush_passthrough_test.go`, which proxies a
-paced fake SSE upstream through the full real middleware chain
-(`RequestLogger` → `RateLimit` → auth → `ValidateRaceParameters` →
-`ReverseProxy`) and asserts the client observes the same inter-frame delay
-the upstream introduced, rather than everything arriving at once at the end, useful as a template if a streaming route is added again.
+Go's `httputil.ReverseProxy` flushes immediately any response with an unknown
+`Content-Length` (the streamed replay) or `Content-Type: text/event-stream`,
+regardless of `FlushInterval`; no gateway config is needed for that part.
+However, `RequestLogger`'s `statusRecorder` (`logging_middleware.go`) wraps the
+response writer to capture the status code, and embedding the
+`http.ResponseWriter` **interface** only promotes the methods declared on that
+interface (`Header`/`Write`/`WriteHeader`): it does **not** promote `Flush()`.
+The proxy flushes through `http.NewResponseController`, which reaches the real
+writer either through an explicit `Flush()` or through `Unwrap()`;
+`statusRecorder` has both. A wrapper with neither would make the replay buffer
+in the gateway until the whole dump is written, so **any future ResponseWriter
+wrapper added to this package's middleware chain needs `Flush()` or `Unwrap()`**
+(and `Hijack`/`Push`/etc. if ever needed).
+`gateway/internal/adapters/inbound/http/flush_passthrough_test.go` guards the
+whole flush path: it proxies a
+paced chunked upstream through the full middleware chain (`RequestLogger`,
+`RateLimit`, auth, `ValidateRaceParameters`, then `ReverseProxy`) and asserts the
+client sees the same delay between chunks as the upstream introduced.
 
 ### Live Telemetry (public contract, camelCase, validated)
 
@@ -294,13 +225,11 @@ the upstream introduced, rather than everything arriving at once at the end, use
 
 ### Pagination
 
-The sample lists (session and driver `{dataset}` routes, `/telemetry/speed`, `/engine`,
-`/location`) return at most `limit` rows (`1` to `50000`, default `50000`) from `offset`
-(default `0`). When more rows exist, the response has an `X-Next-Offset` header holding the
-offset of the next page; without it, the page is the last one. The JSON shape is unchanged; in
-the `{dataset}` envelopes, `count` is the number of rows of this page, not the total. A list of
-more than 50000 rows requested without paging is cut at 50000 and only `X-Next-Offset` tells it:
-clients reading session-wide sample lists must follow it.
+The sample lists (`/telemetry/speed`, `/engine`, `/location`) return at most `limit` rows
+(`1` to `50000`, default `50000`) from `offset` (default `0`). When more rows exist, the
+response has an `X-Next-Offset` header holding the offset of the next page; without it, the page
+is the last one. The JSON shape is unchanged. A list of more than 50000 rows requested without
+paging is cut at 50000 and only `X-Next-Offset` tells it: clients must follow it.
 
 ### WebSocket Live
 
@@ -312,12 +241,10 @@ clients reading session-wide sample lists must follow it.
 
 Gateway returns `400` with `{ "error": "invalid parameter" }` when one of these values is invalid on `/v1/race-data/*`:
 
-- `dataset` for `/sessions/{sessionId}/datasets/{dataset}`
-- `segment` for `/drivers/{driverNumber}/{segment}` (allowed: driver datasets + `profile` + `broadcast`)
 - `action` for `/sessions/{sessionId}/race/{action}` (allowed: `position`, `laps`, `stints`, `pitstops`, `control`, `weather`, `radio`, `replay`)
 - `action` for `/sessions/{sessionId}/drivers/{driverNumber}/telemetry/{action}` (allowed: `speed`, `engine`, `location`, `intervals`)
 - `driverNumber` when present on a driver path or as a `driverNumber` query parameter (must be a positive integer)
-- `lapNumber` on `/drivers/{driverNumber}/laps/{lapNumber}/location` or as a `lapNumber` query parameter (must be a positive integer)
+- `lapNumber` as a query parameter (must be a positive integer)
 
 Gateway also validates `driverNumber` on `/v1/championship/drivers/{driverNumber}/profile` and
 any `driverNumber` query parameter on `/v1/championship/*` as a positive integer.
@@ -330,7 +257,7 @@ any `driverNumber` query parameter on `/v1/championship/*` as a positive integer
   - `403` valid access token without the `admin` role on `/v1/ingestion`
   - `429` rate limit exceeded
   - `400` invalid championship dataset/driverNumber parameter on v1 championship routes
-  - `400` invalid race v1 parameter (`dataset`, `action`, `driverNumber`, `lapNumber`)
+  - `400` invalid race v1 parameter (`action`, `driverNumber`, `lapNumber`)
   - `502` upstream unavailable/proxy failure
 - Upstream limits passed through: `413 PAYLOAD_TOO_LARGE` for a body over a route's size limit
   (auth 16 KiB, presets 320 KiB, ingestion trigger 1 MiB), `503 SERVICE_UNAVAILABLE` with

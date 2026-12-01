@@ -2,7 +2,7 @@
 
 ## Service purpose
 
-`user-data-service` stores the personalised user experience: today, the AR/VR layout presets of each user (`/presets`). `ProviderConnection` exists in the schema but has no endpoint yet.
+`user-data-service` stores the personalised user experience: today, the AR/VR layout presets of each user (`/presets`).
 
 ## Current architecture
 

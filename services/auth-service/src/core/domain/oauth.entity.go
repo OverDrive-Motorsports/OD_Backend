@@ -15,7 +15,6 @@ type OAuthProviderType string
 
 const (
 	OAuthProviderGoogle OAuthProviderType = "GOOGLE"
-	OAuthProviderF1TV   OAuthProviderType = "F1TV"
 )
 
 // OAuthIdentity is the provider-agnostic user profile every OAuthProvider returns once an
