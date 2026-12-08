@@ -180,5 +180,5 @@ The database split is enforced by configuration as well as by schema design.
 | `championship-service` | `services/championship-service/resources/schema.prisma` | `CHAMPIONSHIP_DATABASE_URL` | `overdrive_championship` |
 | `race-data-service` | `services/race-data-service/resources/schema.prisma` | `RACE_DATA_DATABASE_URL` | `overdrive_race_data` |
 
-When Prisma is executed from the repository root, it loads the `.env` file from the owning service directory before resolving the datasource URL.
+When Prisma is executed from the repository root, it loads the `../.env` file from the owning service directory before resolving the datasource URL.
 If a service-specific environment variable is missing, the local fallback still targets that service's own database rather than a shared `overdrive` database.

@@ -22,7 +22,7 @@ The backend is a set of small Go services plus a gateway that sits in front of t
 
 ## 2. Start the stack
 
-First, create the root `.env` from the template:
+First, create the root `../.env` from the template:
 
 ```bash
 cp .env.template .env
@@ -38,12 +38,12 @@ openssl rand -hex 32
 There is deliberately no default: the services refuse to start when `AUTH_JWT_SECRET` or
 `INTERNAL_INGESTION_TOKEN` is missing or shorter than 32 bytes, and a **new** Postgres volume
 refuses an empty password. The failing container exits and `docker compose up` stops with
-`dependency failed to start` until the `.env` is complete.
+`dependency failed to start` until the `../.env` is complete.
 
 **Upgrading an existing checkout.** Postgres only reads `POSTGRES_PASSWORD` when it creates its
 volume: an existing `overdrive-postgres-data` volume keeps the password it was created with.
 After pulling this change:
-1. Add `INTERNAL_INGESTION_TOKEN` to your `.env`, and regenerate `AUTH_JWT_SECRET` if it is
+1. Add `INTERNAL_INGESTION_TOKEN` to your `../.env`, and regenerate `AUTH_JWT_SECRET` if it is
    shorter than 32 bytes or still `change-me-in-production`.
 2. To change the database password, either keep your data and update it in place before
    restarting (replace `postgres` with your `POSTGRES_USER` if you changed it):
@@ -54,15 +54,15 @@ After pulling this change:
    ```
    or start from an empty database (all data lost, re-ingest afterwards):
    `docker compose down -v && docker compose up -d --build`.
-3. The services now run from images that contain no `.env` file: Google sign-in settings come
-   from the root `.env` (`GOOGLE_OAUTH_*`), not from `services/auth-service/.env`. For the same
+3. The services now run from images that contain no `../.env` file: Google sign-in settings come
+   from the root `../.env` (`GOOGLE_OAUTH_*`), not from `services/auth-service/.env`. For the same
    reason, the optional tuning variables a service reads (`SHUTDOWN_TIMEOUT`,
    `REPLAY_MAX_CONCURRENT`, `REPLAY_CACHE_MAX_CONCURRENT`, `RACE_CONTROL_MAX_WAITERS`,
    `RACE_CONTROL_MAX_WAITERS_PER_SESSION`, `OPENF1_MAX_RESPONSE_BYTES`, ...) no longer come from
    `services/<service>/.env` under Compose: they keep their defaults unless added to that
    service's `environment:` in `docker-compose.yml`. This also holds with the development
    override: a variable Compose sets, even to an empty value (`GOOGLE_OAUTH_*`), wins over the
-   service's `.env` file.
+   service's `../.env` file.
 
 Only the gateway (`3000`) is reachable from the network; the service ports (`3001`-`3005`) and
 Postgres (`5432`) only answer on `localhost`.
@@ -103,7 +103,7 @@ TOKEN=$(curl -s -X POST http://localhost:3000/v1/auth/login -H 'Content-Type: ap
 ```
 
 Ingestion (`/v1/ingestion`) is reserved to administrators. From a script, use the
-`GATEWAY_AUTH_TOKEN` value of the root `.env` (never put it in a client app):
+`GATEWAY_AUTH_TOKEN` value of the root `../.env` (never put it in a client app):
 
 ```bash
 GATEWAY_TOKEN=$(grep '^GATEWAY_AUTH_TOKEN=' .env | cut -d= -f2-)
@@ -252,7 +252,7 @@ Data persists in a Docker volume (`overdrive-postgres-data`) between restarts -
   `$GATEWAY_TOKEN` or an `admin` account's token.
 - **`docker compose up` stops with `dependency failed to start`**: a required secret is
   missing or too short (`docker compose logs <service>` names it), or the Postgres password
-  in `.env` no longer matches the existing volume - see "Upgrading an existing checkout".
+  in `../.env` no longer matches the existing volume - see "Upgrading an existing checkout".
 - **A curl call to `car_data`/`location` fails with `422` / "too much data"**: you
   didn't scope it to one `driver_number` - see step 4.
 - **You changed some Go code and it's not reflected**: the default stack runs images

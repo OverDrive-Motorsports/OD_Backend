@@ -24,7 +24,7 @@ handful of real `curl` calls as worked examples. For "how do I run this," see
 
 | Gateway prefix | Service | Auth expected by the gateway |
 | --- | --- | --- |
-| `/v1/auth/{login,register,refresh,oauth}` | `auth-service` (login, register, refresh, OAuth) | none (public) |
+| `/v1/auth/{login,register,refresh,logout,verify-email,oauth}` | `auth-service` (login, register, refresh, logout, email verification, OAuth) | none (public) |
 | `/v1/auth` (everything else: the caller's own sessions) | `auth-service` | user access token (JWT) |
 | `/v1/presets` | `user-data-service` (the user's AR/VR layouts) | user access token (JWT) |
 | `/v1/championship` | `championship-service` (catalog, standings) | user access token (JWT) |

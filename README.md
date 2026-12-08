@@ -106,12 +106,12 @@ Only the gateway port is published to the network. The service ports and Postgre
 bound to `127.0.0.1`: reachable from your machine for debugging, not from another one.
 
 Each service also has a `.env.template` to run it alone outside Docker (`go run`); it holds no
-secret value. Local `.env` files are ignored by git. They are optional: a binary reads them when
-present, then requires its variables from the environment (the images ship no `.env`).
+secret value. Local `.env2` files are ignored by git. They are optional: a binary reads them when
+present, then requires its variables from the environment (the images ship no `.env2`).
 
 ## Root environment file
 
-Docker Compose reads the root `.env` (copy it from `.env.template`). Secrets ship empty: generate
+Docker Compose reads the root `.env2` (copy it from `.env.template`). Secrets ship empty: generate
 each one with `openssl rand -hex 32` (hex, because the Postgres password is embedded in database
 URLs). Upgrading a checkout that already has a database: see "Upgrading an existing checkout" in
 `docs/getting-started.md`. Required keys:
@@ -124,13 +124,16 @@ URLs). Upgrading a checkout that already has a database: see "Upgrading an exist
 | `GATEWAY_TRUSTED_PROXIES` | `gateway` | optional: IPs/CIDRs of reverse proxies in front of the gateway, whose `X-Forwarded-For` identifies clients for rate limiting; empty without a proxy |
 | `AUTH_JWT_SECRET` | `auth-service`, `gateway`, `user-data-service` | **required**, at least 32 bytes and not the template placeholder - the three refuse to start otherwise |
 | `INTERNAL_INGESTION_TOKEN` | `ingestion-service`, `championship-service`, `race-data-service` | **required**, at least 32 bytes - protects `POST /internal/ingestion/batches` (sent by the ingestion dispatcher in `X-Internal-Token`) |
+| `AUTH_TRUSTED_PROXIES` | `auth-service` | optional: IPs/CIDRs of the gateway, whose `X-Client-IP` identifies clients for the login/refresh brute-force limits; Compose defaults it to Docker's private ranges. Empty: the TCP peer, so behind the gateway every client would share one per-IP limit |
+| `AUTH_EMAIL_VERIFICATION_URL` | `auth-service` | **required** (Compose default `http://localhost:3000/v1/auth/verify-email`): absolute http(s) URL, base of the links in verification emails - the public address of `GET /v1/auth/verify-email` |
+| `AUTH_SMTP_HOST` / `AUTH_SMTP_PORT` / `AUTH_SMTP_USERNAME` / `AUTH_SMTP_PASSWORD` / `AUTH_SMTP_FROM` / `AUTH_SMTP_TLS` | `auth-service` | outgoing email (verification links). Empty host: emails are written to the auth-service log instead, for development only. `AUTH_SMTP_FROM` is required with a host; `AUTH_SMTP_TLS` is `starttls` (default, port 587), `implicit` (465) or `none` (local mail catcher, no credentials) |
 | `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` / `GOOGLE_OAUTH_REDIRECT_URL` | `auth-service` | optional: Google sign-in, disabled when empty |
 | `OVERDRIVE_IMAGE_TAG` | Compose | optional: tag of the built images (default `local`) |
 
 ## Database setup
 
 The backend uses one PostgreSQL database per service.
-`tools/prisma.sh` resolves the service-specific `.env` file automatically based on the selected service.
+`tools/prisma.sh` resolves the service-specific `.env2` file automatically based on the selected service.
 
 Start only PostgreSQL:
 
@@ -198,8 +201,8 @@ tools/prisma.sh race-data studio --port 5556
 ```
 
 The script uses the schema's `*_DATABASE_URL` when it is set (environment, then the service
-`.env`); otherwise it builds the URL from `POSTGRES_USER` / `POSTGRES_PASSWORD` in the root
-`.env` for `localhost:5432`. The `.env` files are parsed, never executed.
+`.env2`); otherwise it builds the URL from `POSTGRES_USER` / `POSTGRES_PASSWORD` in the root
+`.env2` for `localhost:5432`. The `.env2` files are parsed, never executed.
 
 ## Ingestion quick start
 
@@ -232,7 +235,7 @@ modules (`gateway`, the five `services/*`, `shared/apierror`, `shared/authjwt`,
 | --- | --- |
 | `lint` | `gofmt -l` must report nothing (excluding generated `resources/db`), then `go vet`, `staticcheck`, `gosec` (generated code excluded) and `govulncheck` on `./...` |
 | `test` | `tools/coverage.sh <module>`: `go test ./... -race` with coverage, failing below the module's minimum in `tools/coverage-thresholds.txt`; plus the database integration tests of the four Prisma services against a `postgres:16` service container (`tools/integration-test.sh <service>`) |
-| `build` | `go build ./...` in the workspace, then again with `GOWORK=off`: each `go.mod` declares its real dependencies and the `replace` directives for `shared/*`, so a module builds on its own; then the production image of every binary (`docker build -f <module>/Dockerfile .`), checked to run as `nonroot` with no Go source nor `.env` inside |
+| `build` | `go build ./...` in the workspace, then again with `GOWORK=off`: each `go.mod` declares its real dependencies and the `replace` directives for `shared/*`, so a module builds on its own; then the production image of every binary (`docker build -f <module>/Dockerfile .`), checked to run as `nonroot` with no Go source nor `.env2` inside |
 
 An accepted analyzer finding carries an inline `//lint:ignore <check> <reason>` (staticcheck) or
 `// #nosec <rule> -- <reason>` (gosec). Analyzer versions are pinned in `ci.yml`.

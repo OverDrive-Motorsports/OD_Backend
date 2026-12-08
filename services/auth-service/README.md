@@ -43,30 +43,34 @@ Same object as above; `404 SESSION_NOT_FOUND` for an unknown session or another 
 `204 No Content`; `404 SESSION_NOT_FOUND` for an unknown session or another user's.
 
 ### Register User (`POST /register`)
+Answers `201 {"emailVerificationRequired": true}` and emails a confirmation link: the account
+can log in once it is followed (`403 EMAIL_NOT_VERIFIED` before). See `doc/endpoint.md`,
+"Email verification", for `GET`/`POST /verify-email` and `POST /verify-email/resend`.
 #### Body:
 ```json
 {
     "email": "hello@test.com",
-    "password": "bonjour",
+    "password": "bonjour123",
     "username": "Hello Test"
 }
 ```
-#### Response:
+#### Response (`201 Created`):
 ```json
 {
-    "token": "<token>",
-    "refreshToken": "<refresh_token>",
-    "sessionId": "<session_id>",
-    "expiresAt": "YYYY-MM-DDThh:mm:ss.sssZ"
+    "emailVerificationRequired": true
 }
 ```
+The email is trimmed and lower-cased and must be a valid address not already registered (in any
+case: `409 EMAIL_ALREADY_EXISTS`); the password is 8 to 72 bytes; the username 1 to 50
+characters once trimmed. An invalid field answers `400 INVALID_EMAIL`, `INVALID_PASSWORD` or
+`INVALID_USERNAME`.
 
 ### Login User (`POST /login`)
 #### Body:
 ```json
 {
     "email": "hello@test.com",
-    "password": "bonjour"
+    "password": "bonjour123"
 }
 ```
 #### Response:
@@ -95,3 +99,17 @@ Same object as above; `404 SESSION_NOT_FOUND` for an unknown session or another 
     "expiresAt": "YYYY-MM-DDThh:mm:ss.sssZ"
 }
 ```
+
+Rotates the refresh token. The session's `expiresAt` (90 days after login) never moves; a
+refresh token presented again after its rotation revokes the session.
+
+### Logout (`POST /logout`)
+#### Body:
+```json
+{
+    "sessionId": "<session_id>",
+    "refreshToken": "<refresh_token>"
+}
+```
+#### Response:
+`204 No Content`: the session is revoked.

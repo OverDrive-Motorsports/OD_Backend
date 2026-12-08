@@ -24,6 +24,7 @@ The schema is intentionally compact and centered on two entities:
 | `displayName` | `String` | Yes | `varchar(50)` | Public display name shown in the platform | `Max Verstappen` |
 | `passwordHash` | `String` | Yes | None | Hashed password value, never the raw password | `$argon2id$v=19$m=65536,t=3,p=4$...` |
 | `role` | `UserRole` (`user`, `admin`) | Yes | Default `user` | Access level issued in the `role` claim of the access token; changed by hand only (`docs/security.md`) | `user` |
+| `emailVerified` | `Boolean` | Yes | Default `true` | `false` only for a password account whose email is not confirmed yet (it cannot log in). The default covers OAuth accounts and accounts created before verification existed | `true` |
 | `createdAt` | `DateTime` | Yes | Default `now()` | Account creation timestamp | `YYYY-MM-DDThh:mm:ssZ` |
 | `updatedAt` | `DateTime` | Yes | Auto-updated | Last modification timestamp for the user record | `YYYY-MM-DDThh:mm:ssZ` |
 
@@ -33,9 +34,30 @@ The schema is intentionally compact and centered on two entities:
 | --- | --- | --- | --- | --- | --- |
 | `id` | `String` | Yes | Primary key, UUID, default generated | Unique identifier of the authentication session | `b7a2f6c4-4d22-4f7b-94a7-2d10e6dbd900` |
 | `userId` | `String` | Yes | Foreign key to `User.id`, indexed | Owner of the refresh session | `550e8400-e29b-41d4-a716-446655440000` |
-| `refreshTokenHash` | `String` | Yes | None | Hashed refresh token stored for verification and rotation | `$argon2id$v=19$m=65536,t=3,p=4$refresh...` |
-| `expiresAt` | `DateTime` | Yes | None | Expiration timestamp of the session | `YYYY-MM-DDThh:mm:ssZ` |
+| `refreshTokenHash` | `String` | Yes | None | Hashed refresh token stored for verification and rotation | `$2a$10$...` |
+| `expiresAt` | `DateTime` | Yes | None | Absolute expiration of the session: `createdAt` + 90 days, never extended by a refresh | `YYYY-MM-DDThh:mm:ssZ` |
 | `createdAt` | `DateTime` | Yes | Default `now()` | Session creation timestamp | `YYYY-MM-DDThh:mm:ssZ` |
+
+### `RotatedRefreshToken`
+
+A refresh token retired by a rotation. Presenting it again revokes its session (reuse detection).
+
+| Field | Type | Required | Constraints | Description | Example |
+| --- | --- | --- | --- | --- | --- |
+| `tokenDigest` | `String` | Yes | Primary key | SHA-256 (hex) of the retired refresh token | `9f86d081884c7d65...` |
+| `sessionID` | `String` | Yes | Foreign key to `AuthSession.id`, indexed, cascade delete | Session the token belonged to | `b7a2f6c4-4d22-4f7b-94a7-2d10e6dbd900` |
+| `createdAt` | `DateTime` | Yes | Default `now()` | Time of the rotation | `YYYY-MM-DDThh:mm:ssZ` |
+
+### `EmailVerification`
+
+A pending email confirmation, sent at registration or on a resend. A user has at most one: a new one replaces it; confirming deletes it.
+
+| Field | Type | Required | Constraints | Description | Example |
+| --- | --- | --- | --- | --- | --- |
+| `tokenDigest` | `String` | Yes | Primary key | SHA-256 (hex) of the token in the emailed link | `2c26b46b68ffc68f...` |
+| `userID` | `String` | Yes | Foreign key to `User.id`, indexed, cascade delete | Account to confirm | `550e8400-e29b-41d4-a716-446655440000` |
+| `expiresAt` | `DateTime` | Yes | None | End of validity of the link (24 hours after sending) | `YYYY-MM-DDThh:mm:ssZ` |
+| `createdAt` | `DateTime` | Yes | Default `now()` | Time the link was sent | `YYYY-MM-DDThh:mm:ssZ` |
 
 ## Constraints and indexes
 
@@ -44,9 +66,13 @@ The schema is intentionally compact and centered on two entities:
 | `User.email` | Unique constraint | Prevents duplicate accounts with the same email |
 | `AuthSession.userId` | Index | Speeds up user-to-session lookups |
 | `AuthSession.userId -> User.id` | Foreign key | Enforces the link between a session and its user |
+| `RotatedRefreshToken.tokenDigest` | Primary key | Two concurrent refreshes with the same token conflict: the second is treated as reuse |
+| `RotatedRefreshToken.sessionID -> AuthSession.id` | Foreign key, cascade | Retired tokens are deleted with their session |
+| `EmailVerification.userID -> User.id` | Foreign key, cascade | Pending confirmations are deleted with their account |
 
 ## Notes
 
 - `User` stores identity data
 - `AuthSession` stores renewable authentication state
-- expired sessions can be cleaned independently using `expiresAt`
+- an expired session is deleted when it is next presented to refresh; others can be cleaned independently using `expiresAt`
+- `RotatedRefreshToken` grows by one row per refresh and is emptied with its session

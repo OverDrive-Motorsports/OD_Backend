@@ -20,16 +20,34 @@ generator db {
 // Authentication Core
 //-------------------------
 model User {
-  id           String   @id @default(uuid())
-  email        String   @unique @db.VarChar(255)
-  displayName  String   @db.VarChar(50)
-  passwordHash String?
-  role         UserRole @default(user)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id            String   @id @default(uuid())
+  email         String   @unique @db.VarChar(255)
+  displayName   String   @db.VarChar(50)
+  passwordHash  String?
+  role          UserRole @default(user)
+  // False only for a password account whose email has not been confirmed yet: it cannot log
+  // in. The default (true) covers accounts created before verification existed and OAuth
+  // accounts, whose provider vouches for the email.
+  emailVerified Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  authSessions  AuthSession[]
-  oauthAccounts OAuthAccount[]
+  authSessions       AuthSession[]
+  oauthAccounts      OAuthAccount[]
+  emailVerifications EmailVerification[]
+}
+
+// A pending email confirmation: the link sent at registration (or resent) carries the token,
+// stored as its SHA-256 (hex). A user has at most one: sending a new one replaces it.
+model EmailVerification {
+  tokenDigest String   @id
+  userID      String
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userID], references: [id], onDelete: Cascade)
+
+  @@index([userID])
 }
 
 // Access level carried by the `role` claim of the access token. Every account starts as `user`;
@@ -58,6 +76,8 @@ enum ProviderType {
   F1TV   @map("F1TV")
 }
 
+// A refresh session. expiresAt is fixed at creation (absolute lifetime, see
+// domain.SessionLifetime): refreshing rotates refreshTokenHash and never extends it.
 model AuthSession {
   id               String   @id @default(uuid())
   userID           String
@@ -65,7 +85,22 @@ model AuthSession {
   expiresAt        DateTime
   createdAt        DateTime @default(now())
 
-  user User @relation(fields: [userID], references: [id], onDelete: Cascade)
+  user          User                  @relation(fields: [userID], references: [id], onDelete: Cascade)
+  rotatedTokens RotatedRefreshToken[]
 
   @@index([userID])
+}
+
+// A refresh token retired by a rotation. Presenting one again means it leaked (or a client
+// replayed it), so the whole session is revoked. tokenDigest is the SHA-256 (hex) of the token:
+// refresh tokens are 256 random bits, so a fast digest is enough and it can be looked up.
+// Being the primary key, it also makes two concurrent rotations of the same token conflict.
+model RotatedRefreshToken {
+  tokenDigest String   @id
+  sessionID   String
+  createdAt   DateTime @default(now())
+
+  session AuthSession @relation(fields: [sessionID], references: [id], onDelete: Cascade)
+
+  @@index([sessionID])
 }

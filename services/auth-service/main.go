@@ -15,12 +15,48 @@ import (
 	"os"
 	db "overdrive/services/auth-service/resources/db"
 	httpadapter "overdrive/services/auth-service/src/adapters/http"
+	mailadapter "overdrive/services/auth-service/src/adapters/mail"
 	oauthadapter "overdrive/services/auth-service/src/adapters/oauth"
 	prismaadapter "overdrive/services/auth-service/src/adapters/repository/prisma"
+	"overdrive/services/auth-service/src/adapters/throttle"
 	"overdrive/services/auth-service/src/core/usecases"
 	"overdrive/shared/authjwt"
 	"overdrive/shared/bootstrap"
+	"time"
 )
+
+// accountAttemptPolicy limits the attempts per email (login) and per session (refresh, logout):
+// 5 free, then a delay of 1s doubling per failure up to 15 minutes. A key idle for an hour is
+// forgotten; a successful login forgives the account at once.
+var accountAttemptPolicy = throttle.Policy{
+	FreeAttempts: 5,
+	BaseDelay:    time.Second,
+	MaxDelay:     15 * time.Minute,
+	Forget:       time.Hour,
+	MaxKeys:      100_000,
+}
+
+// ipAttemptPolicy limits the failed attempts per client IP, across accounts and the three
+// routes: looser than per account, since users behind one NAT share it, and successes are
+// given back.
+var ipAttemptPolicy = throttle.Policy{
+	FreeAttempts: 30,
+	BaseDelay:    time.Second,
+	MaxDelay:     15 * time.Minute,
+	Forget:       time.Hour,
+	MaxKeys:      100_000,
+}
+
+// registrationAttemptPolicy limits the account creations (password and OAuth) per client IP,
+// against automated sign-ups: 5, then a delay of 1 minute doubling per attempt up to an hour,
+// until the IP has made no attempt for a day. Successful registrations count.
+var registrationAttemptPolicy = throttle.Policy{
+	FreeAttempts: 5,
+	BaseDelay:    time.Minute,
+	MaxDelay:     time.Hour,
+	Forget:       24 * time.Hour,
+	MaxKeys:      100_000,
+}
 
 // main serves without argument; `healthcheck` probes the running service (see bootstrap.Main).
 // It exits non-zero on failure.
@@ -66,10 +102,43 @@ func run() error {
 	sessionUseCase := usecases.NewSessionQueryUseCase(sessionRepository)
 	sessionController := httpadapter.NewSessionController(sessionUseCase)
 	oauthProviders := oauthadapter.LoadProviders(os.Getenv)
-	authUseCase := usecases.NewAuthQueryUseCase(sessionRepository, jwtSecret, oauthProviders...)
+	accountLimiter, err := throttle.NewLimiter(accountAttemptPolicy)
+	if err != nil {
+		return err
+	}
+	ipLimiter, err := throttle.NewLimiter(ipAttemptPolicy)
+	if err != nil {
+		return err
+	}
+	registrationLimiter, err := throttle.NewLimiter(registrationAttemptPolicy)
+	if err != nil {
+		return err
+	}
+	trustedProxies, err := httpadapter.ParseTrustedProxies(os.Getenv("AUTH_TRUSTED_PROXIES"))
+	if err != nil {
+		return err
+	}
+	if len(trustedProxies) == 0 {
+		log.Printf("AUTH_TRUSTED_PROXIES is empty: clients are identified by their TCP peer, so behind the gateway every client shares the gateway's per-IP attempt limit")
+	}
+
+	verificationURL, err := mailadapter.ParseVerificationURL(os.Getenv("AUTH_EMAIL_VERIFICATION_URL"))
+	if err != nil {
+		return err
+	}
+	mailer, err := mailadapter.LoadMailer(os.Getenv, log.Printf)
+	if err != nil {
+		return err
+	}
+
+	authUseCase := usecases.NewThrottledAuthUseCase(
+		usecases.NewAuthQueryUseCase(sessionRepository, jwtSecret, oauthProviders...).WithEmailVerification(mailer, verificationURL),
+		accountLimiter, ipLimiter, registrationLimiter, log.Printf,
+	)
 	authController := httpadapter.NewAuthController(authUseCase)
 
-	server := bootstrap.NewServer(":"+cfg.HTTPPort, httpadapter.NewRouter(healthController, sessionController, authController, authUseCase), bootstrap.DefaultServerLimits())
+	router := httpadapter.NewRouter(healthController, sessionController, authController, authUseCase)
+	server := bootstrap.NewServer(":"+cfg.HTTPPort, httpadapter.WithClientIP(trustedProxies, router), bootstrap.DefaultServerLimits())
 
 	log.Printf("%s listening on: %s", cfg.ServiceName, cfg.HTTPPort)
 

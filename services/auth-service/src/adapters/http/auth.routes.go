@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## auth.routes.go - Registers the public login, registration, refresh and OAuth routes.
+## auth.routes.go - Registers the public login, registration, refresh, logout and OAuth routes.
 ##
 */
 
@@ -31,4 +31,13 @@ func registerAuthRoutes(mux *http.ServeMux, authController *AuthController) {
 	mux.Handle("POST /oauth/{providerId}/register", limitBody(authController.OAuthRegister))
 
 	mux.Handle("POST /refresh", limitBody(authController.Refresh))
+	// Logout proves the session with its refresh token, not an access token, so a client whose
+	// 15-minute access token has expired can still log out.
+	mux.Handle("POST /logout", limitBody(authController.Logout))
+
+	// Email verification of password registrations: the link of the email opens the GET (a
+	// browser page); an app handling the link itself posts the token.
+	mux.HandleFunc("GET /verify-email", authController.VerifyEmailLink)
+	mux.Handle("POST /verify-email", limitBody(authController.VerifyEmail))
+	mux.Handle("POST /verify-email/resend", limitBody(authController.ResendEmailVerification))
 }

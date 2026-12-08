@@ -12,8 +12,11 @@ package usecases
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"overdrive/services/auth-service/src/core/domain"
 	"overdrive/shared/authjwt"
@@ -43,6 +46,21 @@ type fakeSessionRepository struct {
 
 	addedUser    *domain.User
 	refreshCalls int
+
+	// verifications are the pending email verifications by token; verifiedUsers the users
+	// MarkEmailVerified confirmed; deletedUsers those DeleteUnverifiedUser removed.
+	verifications   map[string]domain.EmailVerification
+	verifiedUsers   []string
+	deletedUsers    []string
+	verificationErr error
+	// createdVerifications numbers the tokens CreateEmailVerification hands out.
+	createdVerifications int
+
+	// rotatedTokens holds the tokens retired by RefreshToken, keyed by session ID then token.
+	rotatedTokens   map[string]map[string]bool
+	isRotatedErr    error
+	deleteErr       error
+	deletedSessions []string
 
 	// usersByOAuth is keyed by provider + ":" + subject.
 	usersByOAuth    map[string]*domain.User
@@ -133,12 +151,122 @@ func (f *fakeSessionRepository) AddUser(ctx context.Context, email string, passw
 	return f.addedUser, nil
 }
 
-func (f *fakeSessionRepository) RefreshToken(ctx context.Context, sessionID string) (*domain.AuthSession, error) {
+func (f *fakeSessionRepository) DeleteUnverifiedUser(ctx context.Context, userID string) (bool, error) {
+	for email, user := range f.usersByEmail {
+		if user.ID == userID && !user.EmailVerified {
+			delete(f.usersByEmail, email)
+			f.deletedUsers = append(f.deletedUsers, userID)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CreateEmailVerification replaces userID's verifications with one whose token is
+// "token-<n>", n counting the verifications created.
+func (f *fakeSessionRepository) CreateEmailVerification(ctx context.Context, userID string, expiresAt time.Time) (string, error) {
+	if f.verificationErr != nil {
+		return "", f.verificationErr
+	}
+	if f.verifications == nil {
+		f.verifications = map[string]domain.EmailVerification{}
+	}
+	for token, v := range f.verifications {
+		if v.UserID == userID {
+			delete(f.verifications, token)
+		}
+	}
+	f.createdVerifications++
+	token := fmt.Sprintf("token-%d", f.createdVerifications)
+	f.verifications[token] = domain.EmailVerification{UserID: userID, ExpiresAt: expiresAt}
+	return token, nil
+}
+
+func (f *fakeSessionRepository) GetEmailVerification(ctx context.Context, token string) (*domain.EmailVerification, error) {
+	if f.verificationErr != nil {
+		return nil, f.verificationErr
+	}
+	v, ok := f.verifications[token]
+	if !ok {
+		return nil, nil
+	}
+	return &v, nil
+}
+
+func (f *fakeSessionRepository) HasLiveEmailVerification(ctx context.Context, userID string, now time.Time) (bool, error) {
+	for _, v := range f.verifications {
+		if v.UserID == userID && now.Before(v.ExpiresAt) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeSessionRepository) MarkEmailVerified(ctx context.Context, userID string) error {
+	if f.verificationErr != nil {
+		return f.verificationErr
+	}
+	f.verifiedUsers = append(f.verifiedUsers, userID)
+	for token, v := range f.verifications {
+		if v.UserID == userID {
+			delete(f.verifications, token)
+		}
+	}
+	return nil
+}
+
+// RefreshToken behaves like the Prisma repository: an already-rotated token is refused with
+// ErrRefreshTokenReused, otherwise it is recorded as rotated. expiresAt is carried over.
+func (f *fakeSessionRepository) RefreshToken(ctx context.Context, sessionID string, usedRefreshToken string) (*domain.AuthSession, error) {
 	f.refreshCalls++
 	if f.refreshTokenErr != nil {
 		return nil, f.refreshTokenErr
 	}
-	return &domain.AuthSession{ID: sessionID, UserID: "user-1", RefreshToken: "new-refresh-token"}, nil
+	if f.rotatedTokens[sessionID][usedRefreshToken] {
+		return nil, domain.ErrRefreshTokenReused
+	}
+	if f.rotatedTokens == nil {
+		f.rotatedTokens = map[string]map[string]bool{}
+	}
+	if f.rotatedTokens[sessionID] == nil {
+		f.rotatedTokens[sessionID] = map[string]bool{}
+	}
+	f.rotatedTokens[sessionID][usedRefreshToken] = true
+	rotated := &domain.AuthSession{ID: sessionID, UserID: "user-1", RefreshToken: "new-refresh-token"}
+	if existing := f.sessionsByID[sessionID]; existing != nil {
+		rotated.UserID, rotated.CreatedAt, rotated.ExpiresAt = existing.UserID, existing.CreatedAt, existing.ExpiresAt
+		hash, err := bcrypt.GenerateFromPassword([]byte(rotated.RefreshToken), bcrypt.MinCost)
+		if err != nil {
+			return nil, err
+		}
+		stored := *existing
+		stored.RefreshToken = string(hash)
+		f.sessionsByID[sessionID] = &stored
+	}
+	return rotated, nil
+}
+
+func (f *fakeSessionRepository) IsRotatedRefreshToken(ctx context.Context, sessionID string, refreshToken string) (bool, error) {
+	if f.isRotatedErr != nil {
+		return false, f.isRotatedErr
+	}
+	return f.rotatedTokens[sessionID][refreshToken], nil
+}
+
+func (f *fakeSessionRepository) DeleteSession(ctx context.Context, sessionID string) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	f.deletedSessions = append(f.deletedSessions, sessionID)
+	delete(f.sessionsByID, sessionID)
+	return nil
+}
+
+// liveSession returns a session created an hour ago, within its lifetime, whose refresh token
+// hashes to hash.
+func liveSession(id string, userID string, hash string) *domain.AuthSession {
+	created := time.Now().Add(-time.Hour)
+	return &domain.AuthSession{ID: id, UserID: userID, RefreshToken: hash, CreatedAt: created, ExpiresAt: created.Add(domain.SessionLifetime)}
 }
 
 func mustHash(t *testing.T, password string) string {
@@ -156,7 +284,7 @@ func TestLogin_Success(t *testing.T) {
 	hash := mustHash(t, "correct-password")
 	repo := &fakeSessionRepository{
 		usersByEmail: map[string]*domain.User{
-			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash},
+			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash, EmailVerified: true},
 		},
 	}
 	uc := NewAuthQueryUseCase(repo, testJWTSecret)
@@ -178,7 +306,7 @@ func TestLogin_WrongPasswordAndUnknownEmail_ProduceIdenticalError(t *testing.T) 
 	hash := mustHash(t, "correct-password")
 	repo := &fakeSessionRepository{
 		usersByEmail: map[string]*domain.User{
-			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash},
+			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash, EmailVerified: true},
 		},
 	}
 	uc := NewAuthQueryUseCase(repo, testJWTSecret)
@@ -197,17 +325,18 @@ func TestLogin_WrongPasswordAndUnknownEmail_ProduceIdenticalError(t *testing.T) 
 	}
 }
 
-// TestRegister_Success proves a new email registers cleanly and returns a populated
-// LoginResponse.
+// TestRegister_Success proves a new email registers cleanly: the password is hashed, no session
+// is opened (the email must be confirmed first), and the answer says so.
 func TestRegister_Success(t *testing.T) {
-	repo := &fakeSessionRepository{}
+	repo := &fakeSessionRepository{addUserSessionErr: errors.New("no session before verification")}
 	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	withRecordingMailer(uc)
 
 	resp, err := uc.Register(context.Background(), "new@example.com", "password123", "newuser")
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
-	if resp.Token == "" || resp.SessionID != "session-1" {
+	if resp == nil || !resp.EmailVerificationRequired {
 		t.Fatalf("unexpected register response: %+v", resp)
 	}
 	if repo.addedUser == nil || repo.addedUser.Email != "new@example.com" {
@@ -223,10 +352,11 @@ func TestRegister_Success(t *testing.T) {
 func TestRegister_DuplicateEmail(t *testing.T) {
 	repo := &fakeSessionRepository{
 		usersByEmail: map[string]*domain.User{
-			"existing@example.com": {ID: "user-1", Email: "existing@example.com"},
+			"existing@example.com": {ID: "user-1", Email: "existing@example.com", EmailVerified: true},
 		},
 	}
 	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	withRecordingMailer(uc)
 
 	_, err := uc.Register(context.Background(), "existing@example.com", "password123", "someone")
 	if !errors.Is(err, domain.ErrEmailAlreadyRegistered) {
@@ -243,7 +373,7 @@ func TestRefresh_Success(t *testing.T) {
 	hash := mustHash(t, refreshToken)
 	repo := &fakeSessionRepository{
 		sessionsByID: map[string]*domain.AuthSession{
-			"session-1": {ID: "session-1", UserID: "user-1", RefreshToken: hash},
+			"session-1": liveSession("session-1", "user-1", hash),
 		},
 		usersByID: map[string]*domain.User{
 			"user-1": {ID: "user-1", Email: "user@example.com"},
@@ -284,7 +414,7 @@ func TestRefresh_WrongRefreshToken(t *testing.T) {
 	hash := mustHash(t, "correct-refresh-token")
 	repo := &fakeSessionRepository{
 		sessionsByID: map[string]*domain.AuthSession{
-			"session-1": {ID: "session-1", UserID: "user-1", RefreshToken: hash},
+			"session-1": liveSession("session-1", "user-1", hash),
 		},
 	}
 	uc := NewAuthQueryUseCase(repo, testJWTSecret)
@@ -302,7 +432,7 @@ func TestRefresh_UserMissing(t *testing.T) {
 	hash := mustHash(t, refreshToken)
 	repo := &fakeSessionRepository{
 		sessionsByID: map[string]*domain.AuthSession{
-			"session-1": {ID: "session-1", UserID: "user-1", RefreshToken: hash},
+			"session-1": liveSession("session-1", "user-1", hash),
 		},
 		// usersByID intentionally left nil/empty: GetUserByID resolves to (nil, nil).
 	}
@@ -339,7 +469,7 @@ func TestAccessToken_CarriesRoleFromDatabase(t *testing.T) {
 		"superuser":      authjwt.RoleUser,
 	} {
 		repo := &fakeSessionRepository{usersByEmail: map[string]*domain.User{
-			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash, Role: stored},
+			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash, Role: stored, EmailVerified: true},
 		}}
 		resp, err := NewAuthQueryUseCase(repo, testJWTSecret).Login(context.Background(), "user@example.com", "correct-password")
 		if err != nil {
@@ -353,7 +483,7 @@ func TestAccessToken_CarriesRoleFromDatabase(t *testing.T) {
 	refreshToken := "correct-refresh-token"
 	repo := &fakeSessionRepository{
 		sessionsByID: map[string]*domain.AuthSession{
-			"session-1": {ID: "session-1", UserID: "user-1", RefreshToken: mustHash(t, refreshToken)},
+			"session-1": liveSession("session-1", "user-1", mustHash(t, refreshToken)),
 		},
 		usersByID: map[string]*domain.User{
 			"user-1": {ID: "user-1", Email: "user@example.com", Role: domain.RoleAdmin},
@@ -480,7 +610,7 @@ func TestLogin_AddUserSessionFailure(t *testing.T) {
 	hash := mustHash(t, "correct-password")
 	repo := &fakeSessionRepository{
 		usersByEmail: map[string]*domain.User{
-			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash},
+			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash, EmailVerified: true},
 		},
 		addUserSessionErr: errors.New("db unavailable"),
 	}
@@ -497,19 +627,93 @@ func TestRegister_GetUserByEmailFailure(t *testing.T) {
 	repo := &fakeSessionRepository{getUserByEmailErr: errors.New("db unavailable")}
 	uc := NewAuthQueryUseCase(repo, testJWTSecret)
 
-	if _, err := uc.Register(context.Background(), "new@example.com", "pw", "name"); err == nil {
-		t.Fatalf("expected the repository error to propagate")
+	if _, err := uc.Register(context.Background(), "new@example.com", "password123", "name"); !errors.Is(err, repo.getUserByEmailErr) {
+		t.Fatalf("expected the repository error to propagate, got %v", err)
 	}
 }
 
 // TestRegister_AddUserFailure proves a repository failure while creating the new user is
-// propagated to the caller.
+// propagated to the caller, and that losing a concurrent registration (the repository reports
+// ErrEmailAlreadyRegistered from the unique constraint) is reported as such.
 func TestRegister_AddUserFailure(t *testing.T) {
-	repo := &fakeSessionRepository{addUserErr: errors.New("unique constraint violated")}
+	for _, repoErr := range []error{errors.New("db unavailable"), domain.ErrEmailAlreadyRegistered} {
+		repo := &fakeSessionRepository{addUserErr: repoErr}
+		uc := NewAuthQueryUseCase(repo, testJWTSecret)
+		withRecordingMailer(uc)
+
+		if _, err := uc.Register(context.Background(), "new@example.com", "password123", "name"); !errors.Is(err, repoErr) {
+			t.Fatalf("expected %v to propagate, got %v", repoErr, err)
+		}
+	}
+}
+
+// TestRegister_RejectsInvalidFields proves each invalid field is refused with a ValidationError
+// on that field before the repository is touched: no lookup, no hash, no account.
+func TestRegister_RejectsInvalidFields(t *testing.T) {
+	cases := []struct {
+		name, email, password, username, field string
+	}{
+		{"empty email", "", "password123", "name", domain.FieldEmail},
+		{"malformed email", "not-an-email", "password123", "name", domain.FieldEmail},
+		{"empty password", "new@example.com", "", "name", domain.FieldPassword},
+		{"short password", "new@example.com", "short", "name", domain.FieldPassword},
+		{"password over bcrypt's 72 bytes", "new@example.com", strings.Repeat("a", 73), "name", domain.FieldPassword},
+		{"empty username", "new@example.com", "password123", "", domain.FieldUsername},
+		{"blank username", "new@example.com", "password123", "   ", domain.FieldUsername},
+		{"long username", "new@example.com", "password123", strings.Repeat("a", 51), domain.FieldUsername},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &fakeSessionRepository{getUserByEmailErr: errors.New("repository must not be reached")}
+			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+
+			_, err := uc.Register(context.Background(), tc.email, tc.password, tc.username)
+			var invalid *domain.ValidationError
+			if !errors.As(err, &invalid) || invalid.Field != tc.field {
+				t.Fatalf("err = %v, want a ValidationError on %s", err, tc.field)
+			}
+			if repo.addedUser != nil {
+				t.Fatal("an account was created from invalid input")
+			}
+		})
+	}
+}
+
+// TestRegister_NormalisesEmailAndUsername proves the account is stored under the trimmed,
+// lower-cased email and the trimmed username, and that the duplicate check uses the same form,
+// so "  New@Example.COM" collides with an existing "new@example.com".
+func TestRegister_NormalisesEmailAndUsername(t *testing.T) {
+	repo := &fakeSessionRepository{}
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	withRecordingMailer(uc)
+
+	if _, err := uc.Register(context.Background(), "  New@Example.COM ", "password123", "  Speedy  "); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if repo.addedUser.Email != "new@example.com" || repo.addedUser.DisplayName != "Speedy" {
+		t.Fatalf("stored email %q username %q, want new@example.com / Speedy", repo.addedUser.Email, repo.addedUser.DisplayName)
+	}
+
+	repo = &fakeSessionRepository{usersByEmail: map[string]*domain.User{
+		"new@example.com": {ID: "existing", Email: "new@example.com", EmailVerified: true},
+	}}
+	uc = NewAuthQueryUseCase(repo, testJWTSecret)
+	withRecordingMailer(uc)
+	if _, err := uc.Register(context.Background(), "  New@Example.COM ", "password123", "Speedy"); !errors.Is(err, domain.ErrEmailAlreadyRegistered) {
+		t.Fatalf("differently-cased duplicate: err = %v, want ErrEmailAlreadyRegistered", err)
+	}
+}
+
+// TestLogin_NormalisesEmail proves login looks the account up under the trimmed, lower-cased
+// email, so it works whatever case the user types.
+func TestLogin_NormalisesEmail(t *testing.T) {
+	repo := &fakeSessionRepository{usersByEmail: map[string]*domain.User{
+		"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: mustHash(t, "correct-password"), EmailVerified: true},
+	}}
 	uc := NewAuthQueryUseCase(repo, testJWTSecret)
 
-	if _, err := uc.Register(context.Background(), "new@example.com", "pw", "name"); err == nil {
-		t.Fatalf("expected the repository error to propagate")
+	if _, err := uc.Login(context.Background(), " User@Example.COM ", "correct-password"); err != nil {
+		t.Fatalf("Login with a differently-cased email: %v", err)
 	}
 }
 
@@ -520,7 +724,7 @@ func TestRefresh_RefreshTokenFailure(t *testing.T) {
 	hash := mustHash(t, refreshToken)
 	repo := &fakeSessionRepository{
 		sessionsByID: map[string]*domain.AuthSession{
-			"session-1": {ID: "session-1", UserID: "user-1", RefreshToken: hash},
+			"session-1": liveSession("session-1", "user-1", hash),
 		},
 		refreshTokenErr: errors.New("db unavailable"),
 	}
@@ -538,7 +742,7 @@ func TestRefresh_GetUserByIDFailure(t *testing.T) {
 	hash := mustHash(t, refreshToken)
 	repo := &fakeSessionRepository{
 		sessionsByID: map[string]*domain.AuthSession{
-			"session-1": {ID: "session-1", UserID: "user-1", RefreshToken: hash},
+			"session-1": liveSession("session-1", "user-1", hash),
 		},
 		getUserByIDErr: errors.New("db unavailable"),
 	}
@@ -563,11 +767,385 @@ func TestLogin_OAuthOnlyAccountRefusesPassword(t *testing.T) {
 
 	for _, password := range []string{"", "any-password"} {
 		resp, err := uc.Login(context.Background(), "oauth@example.com", password)
-		if err != domain.ErrInvalidCredentials {
+		if !errors.Is(err, domain.ErrInvalidCredentials) {
 			t.Fatalf("password %q: err = %v, want the ErrInvalidCredentials sentinel", password, err)
 		}
 		if resp != nil {
 			t.Fatalf("password %q: unexpected response %+v", password, resp)
+		}
+	}
+}
+
+// fixedClock returns a clock stopped at now, for AuthQueryUseCase.now.
+func fixedClock(now time.Time) func() time.Time {
+	return func() time.Time { return now }
+}
+
+// sessionFixture returns a repository holding session-1 of user-1, whose refresh token is
+// refreshToken, created at created with the absolute lifetime.
+func sessionFixture(t *testing.T, refreshToken string, created time.Time) *fakeSessionRepository {
+	t.Helper()
+	return &fakeSessionRepository{
+		sessionsByID: map[string]*domain.AuthSession{
+			"session-1": {
+				ID: "session-1", UserID: "user-1", RefreshToken: mustHash(t, refreshToken),
+				CreatedAt: created, ExpiresAt: created.Add(domain.SessionLifetime),
+			},
+		},
+		usersByID: map[string]*domain.User{"user-1": {ID: "user-1", Email: "user@example.com"}},
+	}
+}
+
+// TestRefresh_KeepsAbsoluteExpiry proves refreshing rotates the token but never extends the
+// session: the expiresAt returned is the one fixed at creation.
+func TestRefresh_KeepsAbsoluteExpiry(t *testing.T) {
+	created := time.Now().Add(-80 * 24 * time.Hour)
+	repo := sessionFixture(t, "token-a", created)
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+
+	resp, err := uc.Refresh(context.Background(), "token-a", "session-1")
+	if err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if !resp.ExpiresAt.Equal(created.Add(domain.SessionLifetime)) {
+		t.Fatalf("expiresAt = %v, want the creation-time expiry %v", resp.ExpiresAt, created.Add(domain.SessionLifetime))
+	}
+}
+
+// TestRefresh_ExpiredSessionIsRejectedAndDeleted proves a refresh past expiresAt, or past the
+// absolute lifetime when an older row carries a later expiresAt, is refused with
+// ErrSessionExpired, deletes the session, and rotates nothing - even with the right token.
+func TestRefresh_ExpiredSessionIsRejectedAndDeleted(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cases := map[string]func(*domain.AuthSession){
+		"past expiresAt": func(*domain.AuthSession) {},
+		"past the lifetime, extended expiresAt": func(s *domain.AuthSession) {
+			s.ExpiresAt = s.ExpiresAt.Add(365 * 24 * time.Hour)
+		},
+	}
+	for name, adjust := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := sessionFixture(t, "token-a", created)
+			adjust(repo.sessionsByID["session-1"])
+			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			uc.now = fixedClock(created.Add(domain.SessionLifetime + time.Minute))
+
+			_, err := uc.Refresh(context.Background(), "token-a", "session-1")
+			if !errors.Is(err, domain.ErrSessionExpired) {
+				t.Fatalf("expected ErrSessionExpired, got %v", err)
+			}
+			if len(repo.deletedSessions) != 1 || repo.deletedSessions[0] != "session-1" {
+				t.Fatalf("expected the expired session to be deleted, got %v", repo.deletedSessions)
+			}
+			if repo.refreshCalls != 0 {
+				t.Fatalf("expected no rotation of an expired session, got %d", repo.refreshCalls)
+			}
+		})
+	}
+}
+
+// TestRefresh_ExpiredSessionDeleteFailureStillRejects proves a failed deletion does not turn
+// the expiry into a success: the error still matches ErrSessionExpired and carries the cause.
+func TestRefresh_ExpiredSessionDeleteFailureStillRejects(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	repo := sessionFixture(t, "token-a", created)
+	repo.deleteErr = errors.New("db unavailable")
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc.now = fixedClock(created.Add(domain.SessionLifetime))
+
+	_, err := uc.Refresh(context.Background(), "token-a", "session-1")
+	if !errors.Is(err, domain.ErrSessionExpired) || !errors.Is(err, repo.deleteErr) {
+		t.Fatalf("expected ErrSessionExpired joined with the delete error, got %v", err)
+	}
+}
+
+// TestRefresh_RotatedTokenReuseRevokesSession proves presenting a refresh token again after it
+// was rotated out revokes the whole session: the reuse is refused with ErrRefreshTokenReused,
+// and the legitimate holder's new token stops working too.
+func TestRefresh_RotatedTokenReuseRevokesSession(t *testing.T) {
+	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+
+	first, err := uc.Refresh(context.Background(), "token-a", "session-1")
+	if err != nil {
+		t.Fatalf("first refresh: %v", err)
+	}
+
+	if _, err := uc.Refresh(context.Background(), "token-a", "session-1"); !errors.Is(err, domain.ErrRefreshTokenReused) {
+		t.Fatalf("expected ErrRefreshTokenReused on reuse, got %v", err)
+	}
+	if len(repo.deletedSessions) != 1 || repo.deletedSessions[0] != "session-1" {
+		t.Fatalf("expected the session to be revoked, got %v", repo.deletedSessions)
+	}
+	if _, err := uc.Refresh(context.Background(), first.RefreshToken, "session-1"); !errors.Is(err, domain.ErrInvalidSession) {
+		t.Fatalf("expected the rotated-in token to die with the session, got %v", err)
+	}
+}
+
+// TestRefresh_ConcurrentRotationIsReuse proves that when the repository reports the token was
+// rotated by a concurrent request (same token used twice), the session is revoked.
+func TestRefresh_ConcurrentRotationIsReuse(t *testing.T) {
+	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
+	repo.rotatedTokens = map[string]map[string]bool{"session-1": {"token-a": true}}
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+
+	if _, err := uc.Refresh(context.Background(), "token-a", "session-1"); !errors.Is(err, domain.ErrRefreshTokenReused) {
+		t.Fatalf("expected ErrRefreshTokenReused, got %v", err)
+	}
+	if len(repo.deletedSessions) != 1 {
+		t.Fatalf("expected the session to be revoked, got %v", repo.deletedSessions)
+	}
+}
+
+// TestRefresh_UnknownTokenDoesNotRevoke proves a token that was never issued to the session is
+// a plain ErrInvalidToken: it leaves the session alone, so guessing cannot log a user out.
+func TestRefresh_UnknownTokenDoesNotRevoke(t *testing.T) {
+	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+
+	if _, err := uc.Refresh(context.Background(), "never-issued", "session-1"); !errors.Is(err, domain.ErrInvalidToken) {
+		t.Fatalf("expected ErrInvalidToken, got %v", err)
+	}
+	if len(repo.deletedSessions) != 0 {
+		t.Fatalf("expected no revocation, got %v", repo.deletedSessions)
+	}
+}
+
+// TestRefresh_RotatedLookupFailure proves a repository failure while checking for reuse is
+// propagated, not mistaken for a mere wrong token.
+func TestRefresh_RotatedLookupFailure(t *testing.T) {
+	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
+	repo.isRotatedErr = errors.New("db unavailable")
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+
+	_, err := uc.Refresh(context.Background(), "other-token", "session-1")
+	if !errors.Is(err, repo.isRotatedErr) {
+		t.Fatalf("expected the repository error, got %v", err)
+	}
+}
+
+// TestLogout covers every outcome of Logout: the current token revokes the session; an unknown
+// or expired session is already logged out; a wrong token changes nothing; a rotated-out token
+// revokes the session but is reported; a failed deletion is propagated.
+func TestLogout(t *testing.T) {
+	created := time.Now().Add(-time.Hour)
+	cases := []struct {
+		name        string
+		setup       func(*fakeSessionRepository, *AuthQueryUseCase)
+		token       string
+		sessionID   string
+		wantErr     error
+		wantDeleted bool
+	}{
+		{name: "current token", token: "token-a", sessionID: "session-1", wantDeleted: true},
+		{name: "unknown session", token: "token-a", sessionID: "missing"},
+		{
+			name: "expired session", token: "token-a", sessionID: "session-1", wantDeleted: true,
+			setup: func(_ *fakeSessionRepository, uc *AuthQueryUseCase) {
+				uc.now = fixedClock(created.Add(domain.SessionLifetime))
+			},
+		},
+		{name: "wrong token", token: "never-issued", sessionID: "session-1", wantErr: domain.ErrInvalidToken},
+		{
+			name: "rotated token", token: "token-old", sessionID: "session-1", wantErr: domain.ErrRefreshTokenReused, wantDeleted: true,
+			setup: func(repo *fakeSessionRepository, _ *AuthQueryUseCase) {
+				repo.rotatedTokens = map[string]map[string]bool{"session-1": {"token-old": true}}
+			},
+		},
+		{
+			name: "delete failure", token: "token-a", sessionID: "session-1", wantErr: errors.New("db unavailable"),
+			setup: func(repo *fakeSessionRepository, _ *AuthQueryUseCase) {
+				repo.deleteErr = errors.New("db unavailable")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := sessionFixture(t, "token-a", created)
+			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			if tc.setup != nil {
+				tc.setup(repo, uc)
+			}
+
+			err := uc.Logout(context.Background(), tc.token, tc.sessionID)
+			switch {
+			case tc.wantErr == nil && err != nil:
+				t.Fatalf("expected success, got %v", err)
+			case tc.wantErr != nil && (err == nil || !errors.Is(err, tc.wantErr) && err.Error() != tc.wantErr.Error()):
+				t.Fatalf("expected %v, got %v", tc.wantErr, err)
+			}
+			if deleted := len(repo.deletedSessions) == 1; deleted != tc.wantDeleted {
+				t.Fatalf("session deleted = %v, want %v", deleted, tc.wantDeleted)
+			}
+			if repo.refreshCalls != 0 {
+				t.Fatalf("logout must not rotate the token")
+			}
+		})
+	}
+}
+
+// TestLogin_EveryRefusalComparesOneHash is the timing anti-enumeration test (SEC-09): an
+// unknown email, an OAuth-only account and a wrong password each cost exactly one bcrypt
+// comparison, the first two against the dummy hash, so no path answers faster than the others.
+func TestLogin_EveryRefusalComparesOneHash(t *testing.T) {
+	realHash := mustHash(t, "correct-password")
+	repo := &fakeSessionRepository{usersByEmail: map[string]*domain.User{
+		"user@example.com":  {ID: "user-1", Email: "user@example.com", PasswordHash: realHash, EmailVerified: true},
+		"oauth@example.com": {ID: "oauth-user", Email: "oauth@example.com", UsesOAuth: true},
+	}}
+	cases := map[string]struct {
+		email, password string
+		wantHash        []byte
+	}{
+		"unknown email":      {"nobody@example.com", "any-password", dummyPasswordHash()},
+		"oauth-only account": {"oauth@example.com", "any-password", dummyPasswordHash()},
+		"empty password":     {"nobody@example.com", "", dummyPasswordHash()},
+		"wrong password":     {"user@example.com", "wrong-password", []byte(realHash)},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			var compared [][]byte
+			uc.comparePassword = func(hash []byte, password []byte) error {
+				compared = append(compared, hash)
+				return bcrypt.CompareHashAndPassword(hash, password)
+			}
+
+			if _, err := uc.Login(context.Background(), tc.email, tc.password); !errors.Is(err, domain.ErrInvalidCredentials) {
+				t.Fatalf("err = %v, want ErrInvalidCredentials", err)
+			}
+			if len(compared) != 1 || string(compared[0]) != string(tc.wantHash) {
+				t.Fatalf("compared %d hashes (%q), want exactly one: %q", len(compared), compared, tc.wantHash)
+			}
+		})
+	}
+}
+
+// TestDummyPasswordHash_CostsLikeARealHash proves the dummy hash uses the cost of real password
+// hashes (so comparing against it takes as long), is stable across calls, and matches no
+// password, the empty one included.
+func TestDummyPasswordHash_CostsLikeARealHash(t *testing.T) {
+	real, err := hashPassword("some-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realCost, _ := bcrypt.Cost([]byte(real))
+	dummyCost, err := bcrypt.Cost(dummyPasswordHash())
+	if err != nil || dummyCost != realCost {
+		t.Fatalf("dummy cost = %d (err %v), want the real hash cost %d", dummyCost, err, realCost)
+	}
+	first := dummyPasswordHash()
+	if string(first) != string(dummyPasswordHash()) {
+		t.Fatal("dummy hash changes between calls")
+	}
+	for _, password := range []string{"", "password", "some-password"} {
+		if bcrypt.CompareHashAndPassword(dummyPasswordHash(), []byte(password)) == nil {
+			t.Fatalf("dummy hash matches %q", password)
+		}
+	}
+}
+
+// TestLogin_UnknownEmailTakesAsLongAsWrongPassword is a coarse end-to-end check of SEC-09 with
+// real bcrypt hashes at the production cost: the fastest unknown-email login must take at least
+// half the time of the fastest wrong-password one (before the fix it took ~0% of it). Minimums
+// over a few runs filter scheduler noise.
+func TestLogin_UnknownEmailTakesAsLongAsWrongPassword(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing test: skipped with -short")
+	}
+	realHash, err := hashPassword("correct-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &fakeSessionRepository{usersByEmail: map[string]*domain.User{
+		"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: realHash, EmailVerified: true},
+	}}
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	dummyPasswordHash() // computed outside the measurement
+
+	fastest := func(email string) time.Duration {
+		best := time.Duration(1<<63 - 1)
+		for i := 0; i < 3; i++ {
+			start := time.Now()
+			_, _ = uc.Login(context.Background(), email, "wrong-password")
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	known, unknown := fastest("user@example.com"), fastest("nobody@example.com")
+	if unknown < known/2 {
+		t.Fatalf("unknown email took %v, wrong password %v: the timing reveals which emails exist", unknown, known)
+	}
+}
+
+// TestLogin_OAuthOnlyAccountRefusedExplicitly is the FUNC-12 test: an OAuth-only account is
+// refused because it is one (User.UsesOAuth), not because bcrypt fails on its empty hash. Even
+// with a comparison that accepts everything, and even with a stored hash that matches, the login
+// is ErrInvalidCredentials, opens no session, and still costs one comparison against the dummy.
+func TestLogin_OAuthOnlyAccountRefusedExplicitly(t *testing.T) {
+	for name, user := range map[string]*domain.User{
+		"no password hash":           {ID: "oauth-user", Email: "oauth@example.com", UsesOAuth: true},
+		"stray matching hash on row": {ID: "oauth-user", Email: "oauth@example.com", UsesOAuth: true, PasswordHash: mustHash(t, "any-password")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := &fakeSessionRepository{
+				usersByEmail:      map[string]*domain.User{"oauth@example.com": user},
+				addUserSessionErr: errors.New("a session must not be opened"),
+			}
+			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			var compared [][]byte
+			uc.comparePassword = func(hash []byte, _ []byte) error {
+				compared = append(compared, hash)
+				return nil // a comparison that never fails: the refusal must not depend on it
+			}
+
+			resp, err := uc.Login(context.Background(), "oauth@example.com", "any-password")
+			if !errors.Is(err, domain.ErrInvalidCredentials) || resp != nil {
+				t.Fatalf("Login = %+v, %v; want ErrInvalidCredentials", resp, err)
+			}
+			if len(compared) != 1 || string(compared[0]) != string(dummyPasswordHash()) {
+				t.Fatalf("compared %d hashes, want one against the dummy", len(compared))
+			}
+		})
+	}
+}
+
+// TestAccessToken_CarriesNoPersonalData is the SEC-16 test: login and refresh issue tokens whose
+// claims are exactly sub, role, iat and exp - no email, no name.
+func TestAccessToken_CarriesNoPersonalData(t *testing.T) {
+	hash := mustHash(t, "correct-password")
+	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
+	repo.usersByEmail = map[string]*domain.User{
+		"user@example.com": {ID: "user-1", Email: "user@example.com", DisplayName: "Max", PasswordHash: hash, EmailVerified: true},
+	}
+	repo.usersByID["user-1"].DisplayName = "Max"
+	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+
+	login, err := uc.Login(context.Background(), "user@example.com", "correct-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh, err := uc.Refresh(context.Background(), "token-a", "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, token := range map[string]string{"login": login.Token, "refresh": refresh.Token} {
+		claims := jwt.MapClaims{}
+		if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var keys []string
+		for key := range claims {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		if strings.Join(keys, ",") != "exp,iat,role,sub" {
+			t.Fatalf("%s token claims = %v, want exactly exp,iat,role,sub", name, keys)
+		}
+		for _, value := range claims {
+			if s, ok := value.(string); ok && (strings.Contains(s, "@") || s == "Max") {
+				t.Fatalf("%s token carries personal data: %v", name, claims)
+			}
 		}
 	}
 }

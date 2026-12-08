@@ -110,7 +110,7 @@ Dependency direction:
 
 Applied at gateway level:
 
-- Per-route access level (`domain.RouteAccess`, declared in `internal/config/routes_*.go`): public (`/v1/auth` login, register, refresh, OAuth), user access token (data, presets, sessions) or admin (`/v1/ingestion`: `admin` access token or `GATEWAY_AUTH_TOKEN`); `/health` and `/health/{service}` stay open for infra probes. See `ROUTES.md`
+- Per-route access level (`domain.RouteAccess`, declared in `internal/config/routes_*.go`): public (`/v1/auth` login, register, refresh, logout, email verification, OAuth), user access token (data, presets, sessions) or admin (`/v1/ingestion`: `admin` access token or `GATEWAY_AUTH_TOKEN`); `/health` and `/health/{service}` stay open for infra probes. See `ROUTES.md`
 - Request logging (method, path, status, duration, remote)
 - In-memory token-bucket rate limiting by client IP
 
@@ -186,7 +186,7 @@ with `openssl rand -hex 32`.
 | `AUTH_JWT_SECRET` | Yes | *(generated, ≥ 32 bytes)* | Verifies user access tokens (and their role) on the user and admin routes; the gateway refuses to start with a weak value |
 | `GATEWAY_RATE_LIMIT_RPS` | Yes | `10` | Rate-limiter refill (tokens/sec) |
 | `GATEWAY_RATE_LIMIT_BURST` | Yes | `20` | Rate-limiter burst capacity |
-| `GATEWAY_TRUSTED_PROXIES` | No | `10.0.0.0/8, 192.0.2.7` | Reverse proxies in front of the gateway. Clients are rate-limited by TCP peer address; only these proxies' `X-Forwarded-For` is read (right to left). Empty: no proxy |
+| `GATEWAY_TRUSTED_PROXIES` | No | `10.0.0.0/8, 192.0.2.7` | Reverse proxies in front of the gateway. Clients are rate-limited by TCP peer address; only these proxies' `X-Forwarded-For` is read (right to left). Empty: no proxy. The client IP so resolved is also sent upstream in `X-Client-IP` (any client value replaced), which auth-service uses for its brute-force limits |
 | `AUTH_SERVICE_URLS` | Yes | `http://localhost:3001` | Auth upstream targets |
 | `USER_DATA_SERVICE_URLS` | Yes | `http://localhost:3002` | User-data upstream targets |
 | `CHAMPIONSHIP_SERVICE_URLS` | Yes | `http://localhost:3003` | Championship upstream targets |

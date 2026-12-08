@@ -66,12 +66,13 @@ func newTestHandler(t *testing.T, routes []domain.Route) (http.Handler, error) {
 // routes are an allow-list under a user-only parent, so the sessions, the upstream /health and
 // any path dodging the allow-list (encoded slash) fail closed with 401 instead of reaching the
 // service unauthenticated. The upstream receives the caller's Authorization header unchanged so
-// it can re-verify the JWT itself.
+// it can re-verify the JWT itself, and the query string (the token of a verification link).
 func TestNewHandler_RouteAccess(t *testing.T) {
-	var gotAuthorization, gotPath string
+	var gotAuthorization, gotPath, gotQuery string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuthorization = r.Header.Get("Authorization")
 		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
@@ -82,6 +83,8 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 		{Prefix: "/v1/auth", Targets: targets, Access: domain.AccessUser},
 		{Prefix: "/v1/auth/login", UpstreamPrefix: "/login", Targets: targets, Access: domain.AccessPublic},
 		{Prefix: "/v1/auth/oauth", UpstreamPrefix: "/oauth", Targets: targets, Access: domain.AccessPublic},
+		{Prefix: "/v1/auth/logout", UpstreamPrefix: "/logout", Targets: targets, Access: domain.AccessPublic},
+		{Prefix: "/v1/auth/verify-email", UpstreamPrefix: "/verify-email", Targets: targets, Access: domain.AccessPublic},
 		{Prefix: "/v1/presets", UpstreamPrefix: "/presets", Targets: targets, Access: domain.AccessUser},
 		{Prefix: "/v1/race-data", Targets: targets, Access: domain.AccessUser},
 		{Prefix: "/v1/ingestion", Targets: targets, Access: domain.AccessAdmin},
@@ -101,6 +104,9 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 	}{
 		{"login without token", http.MethodPost, "/v1/auth/login", "", http.StatusOK, "/login"},
 		{"oauth providers without token", http.MethodGet, "/v1/auth/oauth/providers", "", http.StatusOK, "/oauth/providers"},
+		{"logout without token", http.MethodPost, "/v1/auth/logout", "", http.StatusOK, "/logout"},
+		{"verification link without token", http.MethodGet, "/v1/auth/verify-email?token=abc", "", http.StatusOK, "/verify-email"},
+		{"verification resend without token", http.MethodPost, "/v1/auth/verify-email/resend", "", http.StatusOK, "/verify-email/resend"},
 		{"sessions without token", http.MethodGet, "/v1/auth/sessions", "", http.StatusUnauthorized, ""},
 		{"encoded slash to sessions", http.MethodDelete, "/v1/auth/sessions%2Fs-1", "", http.StatusUnauthorized, ""},
 		{"encoded slash after login", http.MethodGet, "/v1/auth/login%2F..%2Fsessions", "", http.StatusUnauthorized, ""},
@@ -122,7 +128,7 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 		{"ingestion with static token", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", static, http.StatusOK, "/providers/openf1/ingestions"},
 	}
 	for _, tc := range cases {
-		gotAuthorization, gotPath = "", ""
+		gotAuthorization, gotPath, gotQuery = "", "", ""
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		if tc.authorization != "" {
 			req.Header.Set("Authorization", tc.authorization)
@@ -134,6 +140,9 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 		}
 		if gotPath != tc.wantUpstream {
 			t.Fatalf("%s: upstream path = %q, want %q", tc.name, gotPath, tc.wantUpstream)
+		}
+		if _, query, _ := strings.Cut(tc.path, "?"); tc.wantUpstream != "" && gotQuery != query {
+			t.Fatalf("%s: upstream query = %q, want %q", tc.name, gotQuery, query)
 		}
 		if tc.wantUpstream != "" && gotAuthorization != tc.authorization {
 			t.Fatalf("%s: forwarded Authorization %q, want %q", tc.name, gotAuthorization, tc.authorization)
