@@ -9,8 +9,8 @@ Every proxied prefix has an access level (`gateway/internal/config/routes_*.go`)
 
 | Access | Prefixes | Expected `Authorization` |
 | --- | --- | --- |
-| Public | `/v1/auth/login`, `/v1/auth/register`, `/v1/auth/refresh`, `/v1/auth/oauth/...` (and the same under `/auth`) | none |
-| User | the rest of `/v1/auth` (the session routes) and of `/auth`, `/v1/presets` (and `/presets`), `/v1/championship`, `/v1/race-data` | `Bearer <access token>`, the JWT returned by login, register, OAuth or refresh, verified with `AUTH_JWT_SECRET`. Any role. The gateway token is **refused**. |
+| Public | `/v1/auth/login`, `/v1/auth/register`, `/v1/auth/refresh`, `/v1/auth/logout`, `/v1/auth/verify-email/...`, `/v1/auth/oauth/...` (and the same under `/auth`) | none |
+| User | the rest of `/v1/auth` (the session routes) and of `/auth`, `/v1/presets` (and `/presets`), `/v1/championship`, `/v1/race-data` | `Bearer <access token>`, the JWT returned by login, OAuth or refresh, verified with auth-service's public key `AUTH_JWT_PUBLIC_KEY`. Any role. The gateway token is **refused**. |
 | Admin | `/v1/ingestion` | `Bearer <access token>` whose `role` claim is `admin`, or `Bearer <GATEWAY_AUTH_TOKEN>` for internal and scripted calls |
 
 Rejections carry the code that tells the client what to do, the same codes the services answer
@@ -77,7 +77,7 @@ Forwarded/proxy headers added by gateway:
 
 | Domain | Gateway Prefix | Service env target | Path rewrite | Access |
 | --- | --- | --- | --- | --- |
-| Auth, public | `/v1/auth/{login,register,refresh,oauth}`, same under `/auth` | `AUTH_SERVICE_URLS` | prefix stripped (`/v1/auth/login` reaches `/login`) | public |
+| Auth, public | `/v1/auth/{login,register,refresh,logout,verify-email,oauth}`, same under `/auth` | `AUTH_SERVICE_URLS` | prefix stripped (`/v1/auth/login` reaches `/login`) | public |
 | Auth, rest (sessions) | `/v1/auth`, `/auth` | `AUTH_SERVICE_URLS` | prefix stripped | user |
 | User data | `/v1/presets`, `/presets` | `USER_DATA_SERVICE_URLS` | replaced by `/presets` (the service routes live under `/presets`) | user |
 | Championship v1 facade | `/v1/championship` | `CHAMPIONSHIP_SERVICE_URLS` | prefix stripped | user |
@@ -282,6 +282,10 @@ any `driverNumber` query parameter on `/v1/championship/*` as a positive integer
 | `POST /v1/auth/register` | `POST /register` | public |
 | `POST /v1/auth/login` | `POST /login` | public |
 | `POST /v1/auth/refresh` | `POST /refresh` | public |
+| `POST /v1/auth/logout` | `POST /logout` | public (proves the session with its refresh token) |
+| `GET /v1/auth/verify-email?token=...` | `GET /verify-email?token=...` | public (the link of the verification email) |
+| `POST /v1/auth/verify-email` | `POST /verify-email` | public |
+| `POST /v1/auth/verify-email/resend` | `POST /verify-email/resend` | public |
 | `GET /v1/auth/oauth/providers` | `GET /oauth/providers` | public |
 | `GET /v1/auth/oauth/providers/{providerId}/authorize` | `GET /oauth/providers/{providerId}/authorize` | public |
 | `POST /v1/auth/oauth/{providerId}/login` | `POST /oauth/{providerId}/login` | public |

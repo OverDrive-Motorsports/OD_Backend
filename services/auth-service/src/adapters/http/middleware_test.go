@@ -31,11 +31,23 @@ func (f *fakeAuthQueryUseCaseForMiddleware) Login(ctx context.Context, email str
 	panic("not used by requireUser")
 }
 
-func (f *fakeAuthQueryUseCaseForMiddleware) Register(ctx context.Context, email string, password string, userName string) (*domain.LoginResponse, error) {
+func (f *fakeAuthQueryUseCaseForMiddleware) Register(ctx context.Context, email string, password string, userName string) (*domain.RegistrationResponse, error) {
+	panic("not used by requireUser")
+}
+
+func (f *fakeAuthQueryUseCaseForMiddleware) VerifyEmail(ctx context.Context, token string) error {
+	panic("not used by requireUser")
+}
+
+func (f *fakeAuthQueryUseCaseForMiddleware) ResendEmailVerification(ctx context.Context, email string) error {
 	panic("not used by requireUser")
 }
 
 func (f *fakeAuthQueryUseCaseForMiddleware) Refresh(ctx context.Context, refreshToken string, sessionID string) (*domain.RefreshResponse, error) {
+	panic("not used by requireUser")
+}
+
+func (f *fakeAuthQueryUseCaseForMiddleware) Logout(ctx context.Context, refreshToken string, sessionID string) error {
 	panic("not used by requireUser")
 }
 

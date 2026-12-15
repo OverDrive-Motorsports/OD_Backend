@@ -27,7 +27,7 @@ type Runtime struct {
 func Build(cfg config.Config) (Runtime, error) {
 	tokenValidator := auth.NewStaticTokenValidator(cfg.AuthToken)
 	healthUseCase := usecases.NewCheckHealthUseCase()
-	userTokenValidator, err := auth.NewUserTokenValidator(cfg.UserJWTSecret)
+	userTokenValidator, err := auth.NewUserTokenValidator(cfg.UserJWTPublicKey)
 	if err != nil {
 		return Runtime{}, err
 	}

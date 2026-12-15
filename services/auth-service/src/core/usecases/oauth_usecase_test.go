@@ -15,8 +15,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"overdrive/services/auth-service/src/core/domain"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // fakeOAuthProvider is a ports.OAuthProvider returning a canned identity.
@@ -63,7 +66,7 @@ func authorize(t *testing.T, uc *AuthQueryUseCase, providerID string) domain.OAu
 }
 
 func TestListOAuthProviders_KeepsRegistrationOrder(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, &fakeOAuthProvider{id: "google"}, &fakeOAuthProvider{id: "f1tv"})
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, &fakeOAuthProvider{id: "google"}, &fakeOAuthProvider{id: "f1tv"})
 
 	got := uc.ListOAuthProviders()
 	if len(got) != 2 || got[0].ID != "google" || got[1].ID != "f1tv" || got[0].Name != "GOOGLE" {
@@ -72,7 +75,7 @@ func TestListOAuthProviders_KeepsRegistrationOrder(t *testing.T) {
 }
 
 func TestOAuthAuthorize_UnknownProvider(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, newGoogleFake())
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, newGoogleFake())
 
 	if _, err := uc.OAuthAuthorize("github"); !errors.Is(err, domain.ErrUnknownOAuthProvider) {
 		t.Fatalf("expected ErrUnknownOAuthProvider, got %v", err)
@@ -82,7 +85,7 @@ func TestOAuthAuthorize_UnknownProvider(t *testing.T) {
 // TestOAuthAuthorize_URLCarriesStateAndS256Challenge proves the consent URL embeds the returned
 // state and the S256 challenge of the returned verifier (never the verifier itself).
 func TestOAuthAuthorize_URLCarriesStateAndS256Challenge(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, newGoogleFake())
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, newGoogleFake())
 
 	auth, err := uc.OAuthAuthorize("google")
 	if err != nil {
@@ -103,7 +106,7 @@ func TestOAuthLogin_Success(t *testing.T) {
 	repo := &fakeSessionRepository{usersByOAuth: map[string]*domain.User{
 		"GOOGLE:google-sub-1": {ID: "user-1", Email: "user@example.com"},
 	}}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret, provider)
+	uc := NewAuthQueryUseCase(repo, testSigner, provider)
 	callback := authorize(t, uc, "google")
 
 	resp, err := uc.OAuthLogin(context.Background(), "google", callback)
@@ -122,7 +125,7 @@ func TestOAuthLogin_Success(t *testing.T) {
 }
 
 func TestOAuthLogin_NotLinked(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, newGoogleFake())
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, newGoogleFake())
 
 	_, err := uc.OAuthLogin(context.Background(), "google", authorize(t, uc, "google"))
 	if !errors.Is(err, domain.ErrOAuthAccountNotLinked) {
@@ -130,43 +133,156 @@ func TestOAuthLogin_NotLinked(t *testing.T) {
 	}
 }
 
+// TestOAuthLogin_RejectsInvalidStates proves a state is refused, before the provider is called
+// and without being recorded as used, when it is empty or garbage, was issued for another
+// provider, by another deployment (another key), has expired, or is not a state at all (an access
+// token). Each callback carries the verifier its state was issued with where there is one, so
+// only the state itself is at fault.
 func TestOAuthLogin_RejectsInvalidStates(t *testing.T) {
 	google, other := newGoogleFake(), &fakeOAuthProvider{id: "other", identity: newGoogleFake().identity}
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, google, other)
-	foreignSecret := NewAuthQueryUseCase(&fakeSessionRepository{}, "another-secret-long-enough-for-hs256", google)
+	repo := &fakeSessionRepository{}
+	uc := NewAuthQueryUseCase(repo, testSigner, google, other)
+	foreignKey := NewAuthQueryUseCase(&fakeSessionRepository{}, newTestSigner(), google)
+	expired := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, google)
+	expired.now = func() time.Time { return time.Now().Add(-oauthStateLifetime - time.Second) }
 	accessToken, _ := uc.generateJWT(&domain.User{ID: "user-1", Email: "user@example.com"})
 
-	cases := map[string]string{
-		"empty":                "",
-		"garbage":              "not-a-jwt",
-		"other provider state": authorize(t, uc, "other").State,
-		"forged signature":     authorize(t, foreignSecret, "google").State,
-		"access token":         accessToken,
+	cases := map[string]domain.OAuthCallback{
+		"empty":                {State: ""},
+		"garbage":              {State: "not-a-jwt"},
+		"other provider state": authorize(t, uc, "other"),
+		"another key":          authorize(t, foreignKey, "google"),
+		"expired":              authorize(t, expired, "google"),
+		"access token":         {State: accessToken},
 	}
-	for name, state := range cases {
+	for name, callback := range cases {
 		t.Run(name, func(t *testing.T) {
-			callback := domain.OAuthCallback{Code: "auth-code", State: state, CodeVerifier: "v"}
+			callback.Code = "auth-code"
+			if callback.CodeVerifier == "" {
+				callback.CodeVerifier = "v"
+			}
 			if _, err := uc.OAuthLogin(context.Background(), "google", callback); !errors.Is(err, domain.ErrInvalidOAuthState) {
 				t.Fatalf("expected ErrInvalidOAuthState, got %v", err)
 			}
 		})
 	}
-	if google.gotCode != "" {
-		t.Fatalf("provider must not be called with an invalid state")
+	if google.gotCode != "" || len(repo.usedOAuthStates) != 0 {
+		t.Fatalf("an invalid state must not reach the provider nor be recorded (recorded %d)", len(repo.usedOAuthStates))
 	}
 }
 
-// TestOAuthState_IsNotAnAccessToken proves a state token can never authenticate API calls.
-func TestOAuthState_IsNotAnAccessToken(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, newGoogleFake())
+// TestOAuthState_CannotBeUsedTwice proves a state is accepted once: replaying a callback,
+// successful or not, or reusing the state for the other callback, is refused before the provider
+// is called again. A failed exchange still uses the state up.
+func TestOAuthState_CannotBeUsedTwice(t *testing.T) {
+	provider := newGoogleFake()
+	repo := &fakeSessionRepository{usersByOAuth: map[string]*domain.User{"GOOGLE:google-sub-1": {ID: "user-1"}}}
+	uc := NewAuthQueryUseCase(repo, testSigner, provider)
+	callback := authorize(t, uc, "google")
 
-	if _, err := uc.VerifyToken(authorize(t, uc, "google").State); !errors.Is(err, domain.ErrInvalidToken) {
-		t.Fatalf("expected state to be rejected by VerifyToken, got %v", err)
+	if _, err := uc.OAuthLogin(context.Background(), "google", callback); err != nil {
+		t.Fatalf("first use: %v", err)
+	}
+	provider.gotCode = ""
+	if _, err := uc.OAuthLogin(context.Background(), "google", callback); !errors.Is(err, domain.ErrInvalidOAuthState) {
+		t.Fatalf("replayed login: expected ErrInvalidOAuthState, got %v", err)
+	}
+	if _, err := uc.OAuthRegister(context.Background(), "google", callback, ""); !errors.Is(err, domain.ErrInvalidOAuthState) {
+		t.Fatalf("state reused to register: expected ErrInvalidOAuthState, got %v", err)
+	}
+	if provider.gotCode != "" {
+		t.Fatal("a used state must not reach the provider")
+	}
+
+	provider.err = domain.ErrOAuthExchangeFailed
+	failed := authorize(t, uc, "google")
+	if _, err := uc.OAuthLogin(context.Background(), "google", failed); !errors.Is(err, domain.ErrOAuthExchangeFailed) {
+		t.Fatalf("failed exchange: expected ErrOAuthExchangeFailed, got %v", err)
+	}
+	provider.err = nil
+	if _, err := uc.OAuthLogin(context.Background(), "google", failed); !errors.Is(err, domain.ErrInvalidOAuthState) {
+		t.Fatalf("retry after a failed exchange: expected ErrInvalidOAuthState, got %v", err)
+	}
+}
+
+// TestOAuthState_BoundToItsVerifier proves a state is refused when presented with another
+// flow's PKCE verifier (an attacker pairing a victim's state with their own code and verifier,
+// or the reverse), before the provider is called, and that the refusal does not use the state
+// up: its own flow still completes.
+func TestOAuthState_BoundToItsVerifier(t *testing.T) {
+	provider := newGoogleFake()
+	repo := &fakeSessionRepository{usersByOAuth: map[string]*domain.User{"GOOGLE:google-sub-1": {ID: "user-1"}}}
+	uc := NewAuthQueryUseCase(repo, testSigner, provider)
+	mine, theirs := authorize(t, uc, "google"), authorize(t, uc, "google")
+
+	crossed := domain.OAuthCallback{Code: "auth-code", State: mine.State, CodeVerifier: theirs.CodeVerifier}
+	if _, err := uc.OAuthLogin(context.Background(), "google", crossed); !errors.Is(err, domain.ErrInvalidOAuthState) {
+		t.Fatalf("state with another flow's verifier: expected ErrInvalidOAuthState, got %v", err)
+	}
+	if _, err := uc.OAuthRegister(context.Background(), "google", crossed, ""); !errors.Is(err, domain.ErrInvalidOAuthState) {
+		t.Fatalf("register with another flow's verifier: expected ErrInvalidOAuthState, got %v", err)
+	}
+	if provider.gotCode != "" || len(repo.usedOAuthStates) != 0 {
+		t.Fatal("a crossed state must not reach the provider nor be recorded")
+	}
+	if _, err := uc.OAuthLogin(context.Background(), "google", mine); err != nil {
+		t.Fatalf("the state's own flow: %v", err)
+	}
+}
+
+// TestOAuthState_ConsumeFailure proves a database failure while recording the state is returned
+// as such (a 500), not as an invalid state, and the provider is not called.
+func TestOAuthState_ConsumeFailure(t *testing.T) {
+	provider := newGoogleFake()
+	failure := errors.New("database down")
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{consumeOAuthStateErr: failure}, testSigner, provider)
+
+	if _, err := uc.OAuthLogin(context.Background(), "google", authorize(t, uc, "google")); !errors.Is(err, failure) {
+		t.Fatalf("expected the database error, got %v", err)
+	}
+	if provider.gotCode != "" {
+		t.Fatal("the provider must not be called when the state could not be recorded")
+	}
+}
+
+// TestOAuthState_AndAccessTokenAreNotInterchangeable proves the two kinds of token are signed
+// differently (a state with HS256 and a key derived for it, an access token with EdDSA and the
+// private key) and that each is refused where the other is expected: a state never
+// authenticates an API call, an access token never completes an OAuth flow.
+func TestOAuthState_AndAccessTokenAreNotInterchangeable(t *testing.T) {
+	provider := newGoogleFake()
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, provider)
+	state := authorize(t, uc, "google")
+	accessToken, err := uc.generateJWT(&domain.User{ID: "user-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	algorithm := func(token string) string {
+		parsed, _, err := jwt.NewParser().ParseUnverified(token, jwt.MapClaims{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed.Method.Alg()
+	}
+	if algorithm(state.State) != "HS256" || algorithm(accessToken) != "EdDSA" {
+		t.Fatalf("state signed with %s, access token with %s", algorithm(state.State), algorithm(accessToken))
+	}
+
+	if _, err := uc.VerifyToken(state.State); !errors.Is(err, domain.ErrInvalidToken) {
+		t.Fatalf("state as access token: expected ErrInvalidToken, got %v", err)
+	}
+	state.State = accessToken
+	if _, err := uc.OAuthLogin(context.Background(), "google", state); !errors.Is(err, domain.ErrInvalidOAuthState) {
+		t.Fatalf("access token as state: expected ErrInvalidOAuthState, got %v", err)
+	}
+	if provider.gotCode != "" {
+		t.Fatal("an access token must not reach the provider")
 	}
 }
 
 func TestOAuthLogin_MissingCodeOrVerifier(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, newGoogleFake())
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, newGoogleFake())
 	callback := authorize(t, uc, "google")
 	callback.CodeVerifier = ""
 
@@ -178,7 +294,7 @@ func TestOAuthLogin_MissingCodeOrVerifier(t *testing.T) {
 func TestOAuthLogin_ProviderError(t *testing.T) {
 	provider := newGoogleFake()
 	provider.err = domain.ErrOAuthExchangeFailed
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, provider)
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, provider)
 
 	if _, err := uc.OAuthLogin(context.Background(), "google", authorize(t, uc, "google")); !errors.Is(err, domain.ErrOAuthExchangeFailed) {
 		t.Fatalf("expected ErrOAuthExchangeFailed, got %v", err)
@@ -188,7 +304,7 @@ func TestOAuthLogin_ProviderError(t *testing.T) {
 func TestOAuthLogin_UnverifiedEmail(t *testing.T) {
 	provider := newGoogleFake()
 	provider.identity.EmailVerified = false
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, provider)
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, provider)
 
 	if _, err := uc.OAuthLogin(context.Background(), "google", authorize(t, uc, "google")); !errors.Is(err, domain.ErrOAuthEmailNotVerified) {
 		t.Fatalf("expected ErrOAuthEmailNotVerified, got %v", err)
@@ -197,7 +313,7 @@ func TestOAuthLogin_UnverifiedEmail(t *testing.T) {
 
 func TestOAuthRegister_Success(t *testing.T) {
 	repo := &fakeSessionRepository{}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret, newGoogleFake())
+	uc := NewAuthQueryUseCase(repo, testSigner, newGoogleFake())
 
 	resp, err := uc.OAuthRegister(context.Background(), "google", authorize(t, uc, "google"), "")
 	if err != nil {
@@ -216,7 +332,7 @@ func TestOAuthRegister_Success(t *testing.T) {
 
 func TestOAuthRegister_UsesRequestedUsername(t *testing.T) {
 	repo := &fakeSessionRepository{}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret, newGoogleFake())
+	uc := NewAuthQueryUseCase(repo, testSigner, newGoogleFake())
 
 	if _, err := uc.OAuthRegister(context.Background(), "google", authorize(t, uc, "google"), "  speedy  "); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -228,7 +344,7 @@ func TestOAuthRegister_UsesRequestedUsername(t *testing.T) {
 
 func TestOAuthRegister_AlreadyLinked(t *testing.T) {
 	repo := &fakeSessionRepository{usersByOAuth: map[string]*domain.User{"GOOGLE:google-sub-1": {ID: "user-1"}}}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret, newGoogleFake())
+	uc := NewAuthQueryUseCase(repo, testSigner, newGoogleFake())
 
 	_, err := uc.OAuthRegister(context.Background(), "google", authorize(t, uc, "google"), "")
 	if !errors.Is(err, domain.ErrOAuthAccountAlreadyLinked) || repo.addedOAuthUser != nil {
@@ -240,7 +356,7 @@ func TestOAuthRegister_AlreadyLinked(t *testing.T) {
 // email is never taken over by an OAuth sign-up.
 func TestOAuthRegister_EmailTakenIsNotSilentlyLinked(t *testing.T) {
 	repo := &fakeSessionRepository{usersByEmail: map[string]*domain.User{"user@example.com": {ID: "user-1"}}}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret, newGoogleFake())
+	uc := NewAuthQueryUseCase(repo, testSigner, newGoogleFake())
 
 	_, err := uc.OAuthRegister(context.Background(), "google", authorize(t, uc, "google"), "")
 	if !errors.Is(err, domain.ErrEmailAlreadyRegistered) || repo.addedOAuthUser != nil {
@@ -264,5 +380,5 @@ func TestNewAuthQueryUseCase_DuplicateProviderPanics(t *testing.T) {
 			t.Fatalf("expected panic on duplicate provider id")
 		}
 	}()
-	NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret, newGoogleFake(), newGoogleFake())
+	NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner, newGoogleFake(), newGoogleFake())
 }

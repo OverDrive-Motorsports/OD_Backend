@@ -22,23 +22,29 @@ import (
 	"overdrive/gateway/internal/adapters/outbound/auth"
 	"overdrive/gateway/internal/core/domain"
 	"overdrive/gateway/internal/core/usecases"
+	"overdrive/shared/authjwt"
 )
 
-// userJWTSecret is long enough for authjwt.ValidateSecret (32 bytes minimum).
-const userJWTSecret = "gateway-test-secret-long-enough-for-hs256"
+// userJWTSigner plays auth-service in these tests; the gateway is only given userJWTPublicKey.
+var userJWTSigner, userJWTPublicKey = newTestKeyPair()
+
+func newTestKeyPair() (*authjwt.Signer, string) {
+	private, public := authjwt.GenerateKey()
+	signer, err := authjwt.NewSigner(private)
+	if err != nil {
+		panic(err)
+	}
+	return signer, public
+}
 
 // gatewayTestToken is the static gateway token of the test handlers.
 const gatewayTestToken = "static-gateway-token"
 
-// signTestJWT signs an access token for user-1 valid for ttl (negative = expired). An empty role
+// signTestJWT signs an access token for user-1 valid for ttl (negative = expired).
 // leaves the claim out, like the tokens issued before roles existed.
 func signTestJWT(t *testing.T, role string, ttl time.Duration) string {
 	t.Helper()
-	claims := jwt.MapClaims{"sub": "user-1", "exp": time.Now().Add(ttl).Unix()}
-	if role != "" {
-		claims["role"] = role
-	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(userJWTSecret))
+	token, err := userJWTSigner.Sign(authjwt.Claims{UserID: "user-1", Role: role}, time.Now(), ttl)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
@@ -48,7 +54,7 @@ func signTestJWT(t *testing.T, role string, ttl time.Duration) string {
 // newTestHandler builds the real gateway handler with the real token validators.
 func newTestHandler(t *testing.T, routes []domain.Route) (http.Handler, error) {
 	t.Helper()
-	userValidator, err := auth.NewUserTokenValidator(userJWTSecret)
+	userValidator, err := auth.NewUserTokenValidator(userJWTPublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,12 +72,13 @@ func newTestHandler(t *testing.T, routes []domain.Route) (http.Handler, error) {
 // routes are an allow-list under a user-only parent, so the sessions, the upstream /health and
 // any path dodging the allow-list (encoded slash) fail closed with 401 instead of reaching the
 // service unauthenticated. The upstream receives the caller's Authorization header unchanged so
-// it can re-verify the JWT itself.
+// it can re-verify the JWT itself, and the query string (the token of a verification link).
 func TestNewHandler_RouteAccess(t *testing.T) {
-	var gotAuthorization, gotPath string
+	var gotAuthorization, gotPath, gotQuery string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuthorization = r.Header.Get("Authorization")
 		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
@@ -82,6 +89,8 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 		{Prefix: "/v1/auth", Targets: targets, Access: domain.AccessUser},
 		{Prefix: "/v1/auth/login", UpstreamPrefix: "/login", Targets: targets, Access: domain.AccessPublic},
 		{Prefix: "/v1/auth/oauth", UpstreamPrefix: "/oauth", Targets: targets, Access: domain.AccessPublic},
+		{Prefix: "/v1/auth/logout", UpstreamPrefix: "/logout", Targets: targets, Access: domain.AccessPublic},
+		{Prefix: "/v1/auth/verify-email", UpstreamPrefix: "/verify-email", Targets: targets, Access: domain.AccessPublic},
 		{Prefix: "/v1/presets", UpstreamPrefix: "/presets", Targets: targets, Access: domain.AccessUser},
 		{Prefix: "/v1/race-data", Targets: targets, Access: domain.AccessUser},
 		{Prefix: "/v1/ingestion", Targets: targets, Access: domain.AccessAdmin},
@@ -90,7 +99,9 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	userJWT := "Bearer " + signTestJWT(t, "user", time.Minute)
-	legacyJWT := "Bearer " + signTestJWT(t, "", time.Minute)
+	// What an access token looked like before the key pair: HS256 with a shared secret.
+	sharedSecretJWT, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": "user-1", "role": "admin", "exp": time.Now().Add(time.Minute).Unix()}).SignedString([]byte("the-old-shared-secret-0123456789abcdef"))
+	legacyJWT := "Bearer " + sharedSecretJWT
 	adminJWT := "Bearer " + signTestJWT(t, "admin", time.Minute)
 	static := "Bearer " + gatewayTestToken
 
@@ -101,6 +112,9 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 	}{
 		{"login without token", http.MethodPost, "/v1/auth/login", "", http.StatusOK, "/login"},
 		{"oauth providers without token", http.MethodGet, "/v1/auth/oauth/providers", "", http.StatusOK, "/oauth/providers"},
+		{"logout without token", http.MethodPost, "/v1/auth/logout", "", http.StatusOK, "/logout"},
+		{"verification link without token", http.MethodGet, "/v1/auth/verify-email?token=abc", "", http.StatusOK, "/verify-email"},
+		{"verification resend without token", http.MethodPost, "/v1/auth/verify-email/resend", "", http.StatusOK, "/verify-email/resend"},
 		{"sessions without token", http.MethodGet, "/v1/auth/sessions", "", http.StatusUnauthorized, ""},
 		{"encoded slash to sessions", http.MethodDelete, "/v1/auth/sessions%2Fs-1", "", http.StatusUnauthorized, ""},
 		{"encoded slash after login", http.MethodGet, "/v1/auth/login%2F..%2Fsessions", "", http.StatusUnauthorized, ""},
@@ -113,16 +127,16 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 		{"race-data without token", http.MethodGet, "/v1/race-data/championships/f1/replays", "", http.StatusUnauthorized, ""},
 		{"race-data with static token", http.MethodGet, "/v1/race-data/championships/f1/replays", static, http.StatusUnauthorized, ""},
 		{"race-data with user JWT", http.MethodGet, "/v1/race-data/championships/f1/replays", userJWT, http.StatusOK, "/championships/f1/replays"},
-		{"race-data with role-less JWT", http.MethodGet, "/v1/race-data/championships/f1/replays", legacyJWT, http.StatusOK, "/championships/f1/replays"},
+		{"race-data with shared-secret JWT", http.MethodGet, "/v1/race-data/championships/f1/replays", legacyJWT, http.StatusUnauthorized, ""},
 		{"race-data with admin JWT", http.MethodGet, "/v1/race-data/championships/f1/replays", adminJWT, http.StatusOK, "/championships/f1/replays"},
 		{"ingestion without token", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", "", http.StatusUnauthorized, ""},
 		{"ingestion with user JWT", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", userJWT, http.StatusForbidden, ""},
-		{"ingestion with role-less JWT", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", legacyJWT, http.StatusForbidden, ""},
+		{"ingestion with shared-secret JWT", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", legacyJWT, http.StatusUnauthorized, ""},
 		{"ingestion with admin JWT", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", adminJWT, http.StatusOK, "/providers/openf1/ingestions"},
 		{"ingestion with static token", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", static, http.StatusOK, "/providers/openf1/ingestions"},
 	}
 	for _, tc := range cases {
-		gotAuthorization, gotPath = "", ""
+		gotAuthorization, gotPath, gotQuery = "", "", ""
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		if tc.authorization != "" {
 			req.Header.Set("Authorization", tc.authorization)
@@ -134,6 +148,9 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 		}
 		if gotPath != tc.wantUpstream {
 			t.Fatalf("%s: upstream path = %q, want %q", tc.name, gotPath, tc.wantUpstream)
+		}
+		if _, query, _ := strings.Cut(tc.path, "?"); tc.wantUpstream != "" && gotQuery != query {
+			t.Fatalf("%s: upstream query = %q, want %q", tc.name, gotQuery, query)
 		}
 		if tc.wantUpstream != "" && gotAuthorization != tc.authorization {
 			t.Fatalf("%s: forwarded Authorization %q, want %q", tc.name, gotAuthorization, tc.authorization)

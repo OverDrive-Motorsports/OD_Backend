@@ -91,5 +91,6 @@ func NewHandler(
 	// 1) Security headers, so every response carries them (including 429 and 401)
 	// 2) Request logging on final status
 	// 3) Rate limit at the edge
-	return SecurityHeaders(RequestLogger(RateLimit(rateLimitRPS, rateLimitBurst, trustedProxies, mux))), nil
+	// 4) The resolved client IP forwarded to the services (X-Client-IP), replacing the client's
+	return SecurityHeaders(RequestLogger(RateLimit(rateLimitRPS, rateLimitBurst, trustedProxies, ForwardClientIP(trustedProxies, mux)))), nil
 }

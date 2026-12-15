@@ -17,10 +17,11 @@ import (
 	"testing"
 )
 
-// testGatewayToken and testJWTSecret are 32 bytes or more, like the real secrets must be.
+// testGatewayToken is 32 bytes or more, like the real token must be. testJWTPublicKey is only
+// read here (its parsing is the user token validator's job).
 const (
 	testGatewayToken = "gateway-token-0123456789abcdef-0123456789abcdef"
-	testJWTSecret    = "jwt-secret-0123456789abcdef-0123456789abcdef"
+	testJWTPublicKey = "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="
 )
 
 // validGatewayEnv is a complete configuration Load accepts.
@@ -28,7 +29,7 @@ func validGatewayEnv() map[string]string {
 	return map[string]string{
 		"HTTP_PORT":                 "3000",
 		"GATEWAY_AUTH_TOKEN":        testGatewayToken,
-		"AUTH_JWT_SECRET":           testJWTSecret,
+		"AUTH_JWT_PUBLIC_KEY":       testJWTPublicKey,
 		"GATEWAY_RATE_LIMIT_RPS":    "20",
 		"GATEWAY_RATE_LIMIT_BURST":  "40",
 		"GATEWAY_TRUSTED_PROXIES":   "10.0.0.1, 192.168.0.0/16",
@@ -91,8 +92,8 @@ func TestLoad_ValidConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.HTTPPort != "3000" || cfg.AuthToken != testGatewayToken || cfg.UserJWTSecret != testJWTSecret {
-		t.Fatalf("unexpected values: port=%q token=%q secret=%q", cfg.HTTPPort, cfg.AuthToken, cfg.UserJWTSecret)
+	if cfg.HTTPPort != "3000" || cfg.AuthToken != testGatewayToken || cfg.UserJWTPublicKey != testJWTPublicKey {
+		t.Fatalf("unexpected values: port=%q token=%q public key=%q", cfg.HTTPPort, cfg.AuthToken, cfg.UserJWTPublicKey)
 	}
 	if cfg.RateLimitRPS != 20 || cfg.RateLimitBurst != 40 {
 		t.Fatalf("rate limit = %v/%v", cfg.RateLimitRPS, cfg.RateLimitBurst)
@@ -122,10 +123,10 @@ func TestLoad_ValidConfig(t *testing.T) {
 }
 
 // TestLoad_RequiredVariables proves each required variable stops the start when missing, with
-// an error naming it, so a regression on GATEWAY_AUTH_TOKEN or AUTH_JWT_SECRET is caught.
+// an error naming it, so a regression on GATEWAY_AUTH_TOKEN or AUTH_JWT_PUBLIC_KEY is caught.
 func TestLoad_RequiredVariables(t *testing.T) {
 	required := []string{
-		"HTTP_PORT", "GATEWAY_AUTH_TOKEN", "AUTH_JWT_SECRET", "GATEWAY_RATE_LIMIT_RPS", "GATEWAY_RATE_LIMIT_BURST",
+		"HTTP_PORT", "GATEWAY_AUTH_TOKEN", "AUTH_JWT_PUBLIC_KEY", "GATEWAY_RATE_LIMIT_RPS", "GATEWAY_RATE_LIMIT_BURST",
 		"AUTH_SERVICE_URLS", "USER_DATA_SERVICE_URLS", "CHAMPIONSHIP_SERVICE_URLS", "RACE_DATA_SERVICE_URLS", "INGESTION_SERVICE_URLS",
 	}
 	for _, key := range required {
@@ -145,11 +146,11 @@ func TestLoad_RequiredVariables(t *testing.T) {
 func TestLoad_EmptyRequiredVariable(t *testing.T) {
 	dir := isolateGatewayEnv(t)
 	env := validGatewayEnv()
-	env["AUTH_JWT_SECRET"] = ""
+	env["AUTH_JWT_PUBLIC_KEY"] = ""
 	writeGatewayEnv(t, dir, env)
 
-	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AUTH_JWT_SECRET is required") {
-		t.Fatalf("err = %v, want the AUTH_JWT_SECRET requirement", err)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AUTH_JWT_PUBLIC_KEY is required") {
+		t.Fatalf("err = %v, want the AUTH_JWT_PUBLIC_KEY requirement", err)
 	}
 }
 

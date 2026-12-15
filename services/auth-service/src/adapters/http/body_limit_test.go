@@ -25,11 +25,14 @@ func TestAuthRoutes_OversizedBodyIs413(t *testing.T) {
 		loginErr:    errors.New("must not be called"),
 		registerErr: errors.New("must not be called"),
 		refreshErr:  errors.New("must not be called"),
+		logoutErr:   errors.New("must not be called"),
+		verifyErr:   errors.New("must not be called"),
+		resendErr:   errors.New("must not be called"),
 	}
 	router := NewRouter(NewHealthController(nil), NewSessionController(nil), NewAuthController(usecase), usecase)
 	oversized := `{"email":"` + strings.Repeat("a", int(authBodyLimitBytes)) + `"}`
 
-	for _, path := range []string{"/login", "/register", "/refresh", "/oauth/google/login", "/oauth/google/register"} {
+	for _, path := range []string{"/login", "/register", "/refresh", "/logout", "/verify-email", "/verify-email/resend", "/oauth/google/login", "/oauth/google/register"} {
 		t.Run(path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(oversized))
 			rec := httptest.NewRecorder()

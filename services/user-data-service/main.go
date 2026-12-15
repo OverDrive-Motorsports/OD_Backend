@@ -42,11 +42,12 @@ func run() error {
 		return err
 	}
 
-	// AUTH_JWT_SECRET verifies the users' access tokens (issued by auth-service). Without it no
-	// preset request can be authenticated, so the service refuses to start.
-	verifier, err := authjwt.NewVerifier(os.Getenv("AUTH_JWT_SECRET"))
+	// AUTH_JWT_PUBLIC_KEY, auth-service's public key, verifies the users' access tokens: this
+	// service can check them but not sign any. Without it no preset request can be
+	// authenticated, so the service refuses to start.
+	verifier, err := authjwt.NewVerifier(os.Getenv("AUTH_JWT_PUBLIC_KEY"))
 	if err != nil {
-		return fmt.Errorf("AUTH_JWT_SECRET: %w (generate one with: openssl rand -hex 32)", err)
+		return fmt.Errorf("AUTH_JWT_PUBLIC_KEY: %w (auth-service prints a key pair with: go run ./services/auth-service generate-jwt-key)", err)
 	}
 
 	client := db.NewClient()
