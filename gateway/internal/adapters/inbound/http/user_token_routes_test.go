@@ -127,7 +127,7 @@ func TestNewHandler_RouteAccess(t *testing.T) {
 		{"race-data without token", http.MethodGet, "/v1/race-data/championships/f1/replays", "", http.StatusUnauthorized, ""},
 		{"race-data with static token", http.MethodGet, "/v1/race-data/championships/f1/replays", static, http.StatusUnauthorized, ""},
 		{"race-data with user JWT", http.MethodGet, "/v1/race-data/championships/f1/replays", userJWT, http.StatusOK, "/championships/f1/replays"},
-		{"race-data with role-less JWT", http.MethodGet, "/v1/race-data/championships/f1/replays", legacyJWT, http.StatusOK, "/championships/f1/replays"},
+		{"race-data with shared-secret JWT", http.MethodGet, "/v1/race-data/championships/f1/replays", legacyJWT, http.StatusUnauthorized, ""},
 		{"race-data with admin JWT", http.MethodGet, "/v1/race-data/championships/f1/replays", adminJWT, http.StatusOK, "/championships/f1/replays"},
 		{"ingestion without token", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", "", http.StatusUnauthorized, ""},
 		{"ingestion with user JWT", http.MethodPost, "/v1/ingestion/providers/openf1/ingestions", userJWT, http.StatusForbidden, ""},

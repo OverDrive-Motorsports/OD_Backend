@@ -56,6 +56,7 @@ func TestConstructors(t *testing.T) {
 		wantStatus apierror.Status
 	}{
 		{"Validation", func() *apierror.Error { return apierror.Validation("bad input", nil) }, apierror.CodeValidationError, apierror.StatusBadRequest},
+		{"InvalidField", func() *apierror.Error { return apierror.InvalidField("email", "invalid email", nil) }, "INVALID_EMAIL", apierror.StatusBadRequest},
 		{"Unauthorized", func() *apierror.Error { return apierror.Unauthorized("no auth", nil) }, apierror.CodeUnauthorized, apierror.StatusUnauthorized},
 		{"InvalidToken", func() *apierror.Error { return apierror.InvalidToken("bad token", nil) }, apierror.CodeInvalidToken, apierror.StatusUnauthorized},
 		{"TokenExpired", func() *apierror.Error { return apierror.TokenExpired("expired", nil) }, apierror.CodeTokenExpired, apierror.StatusUnauthorized},
