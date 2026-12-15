@@ -44,7 +44,13 @@ type SessionRepository interface {
 	// MarkEmailVerified confirms userID's email and deletes its pending verifications, at once.
 	MarkEmailVerified(ctx context.Context, userID string) error
 	GetUserByOAuthAccount(ctx context.Context, provider domain.OAuthProviderType, subject string) (*domain.User, error)
+	// AddOAuthUser creates a password-less user linked to the provider identity, in one
+	// transaction. When a concurrent registration got there first it returns
+	// ErrOAuthAccountAlreadyLinked (same identity) or ErrEmailAlreadyRegistered (same email).
 	AddOAuthUser(ctx context.Context, email string, username string, provider domain.OAuthProviderType, subject string) (*domain.User, error)
+	// ConsumeOAuthState records that the OAuth state stateID (valid until expiresAt) has been
+	// used, and returns ErrInvalidOAuthState if it already was, even by a concurrent request.
+	ConsumeOAuthState(ctx context.Context, stateID string, expiresAt time.Time) error
 	// RefreshToken rotates the session's refresh token: usedRefreshToken (the one just verified)
 	// is recorded as rotated and a new token replaces it, the session's expiresAt unchanged.
 	// It returns domain.ErrRefreshTokenReused when usedRefreshToken was already rotated, which

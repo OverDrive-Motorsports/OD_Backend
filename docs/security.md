@@ -10,20 +10,29 @@ This document describes the current backend security posture for the active loca
 - `ingestion-service`
 - PostgreSQL through Docker Compose
 
-All five services plus the gateway now run under Docker Compose. `auth-service`,
-`user-data-service` and the gateway all require `AUTH_JWT_SECRET` in the root `../.env` and
-refuse to start when it is missing, shorter than 32 bytes or still the template placeholder
-(checked once, in `shared/authjwt.ValidateSecret`), so no guessable signing secret can ship by
-accident.
+All five services plus the gateway now run under Docker Compose. Access tokens are signed with
+an Ed25519 key pair: `auth-service` requires the private key (`AUTH_JWT_PRIVATE_KEY`), the
+gateway and `user-data-service` the public key (`AUTH_JWT_PUBLIC_KEY`), all from the root
+`../.env`, and each refuses to start without a valid key of the right kind. The private key
+reaches auth-service only, so a compromised gateway or user-data-service can't mint tokens.
 
 ## User authentication (access tokens)
 
-Access tokens are HS256 JWTs issued by `auth-service` (`sub` = user ID, `role` = `user` or
-`admin`, 15 min expiry). They carry no personal data (no email or name): a JWT is signed, not
-encrypted. They are verified by a single shared implementation, `shared/authjwt`
-(HS256 pinned, `none` and other algorithms rejected, expiry required, non-empty `sub`, unknown
-`role` value rejected, missing `role` read as `user`), used by `auth-service`, the gateway and
-`user-data-service`.
+Access tokens are EdDSA (Ed25519) JWTs issued by `auth-service`: header `typ` `at+jwt` and `kid`,
+claims `iss` `overdrive-auth`, `aud` `overdrive-api`, `sub` = user ID, `role` = `user` or
+`admin`, 15 min expiry. They carry no personal data (no email or name): a JWT is signed, not
+encrypted. They are verified by a single shared implementation, `shared/authjwt` (EdDSA pinned,
+`none`, HS256 and every other algorithm rejected; key picked by `kid`; `typ`, `iss`, `aud` and
+expiry required; non-empty `sub`; `role` required and limited to the two values), used by
+`auth-service`, the gateway and `user-data-service`. Only auth-service holds the private key
+(`shared/authjwt.Signer`); the others build a `Verifier` from the public key and have nothing to
+sign with.
+
+The OAuth `state` is a separate token: HS256 with a key derived from the private key for that
+purpose only (HKDF), with its own `typ`. An access token is refused as a state and a state as an
+access token. The state is bound to the flow's PKCE verifier and single-use (recorded in the
+`UsedOAuthState` table when presented); the client must still compare the returned `state` with
+the one it stored (see "OAuth flow" in `services/auth-service/doc/endpoint.md`).
 
 Access model at the gateway (`gateway/ROUTES.md`):
 
@@ -207,7 +216,8 @@ hard-coded.
 | --- | --- | --- |
 | `POSTGRES_PASSWORD` | Postgres, every database URL | required (the Postgres image refuses an empty password) |
 | `GATEWAY_AUTH_TOKEN` | gateway | at least 32 bytes, compared in constant time; opens the admin routes only, never shipped in a client; rotated when the access model is deployed |
-| `AUTH_JWT_SECRET` | auth-service, gateway, user-data-service | at least 32 bytes, not a placeholder |
+| `AUTH_JWT_PRIVATE_KEY` | auth-service only | Ed25519 private key (PKCS #8, base64 or PEM), from `go run ./services/auth-service generate-jwt-key` |
+| `AUTH_JWT_PUBLIC_KEY` | gateway, user-data-service | the matching public key; several comma-separated during a rotation |
 | `INTERNAL_INGESTION_TOKEN` | ingestion-service, championship-service, race-data-service | at least 32 bytes |
 
 `docker-compose.yml` reads Postgres and gateway credentials (`POSTGRES_USER`,

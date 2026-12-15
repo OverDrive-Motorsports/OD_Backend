@@ -104,3 +104,14 @@ model RotatedRefreshToken {
 
   @@index([sessionID])
 }
+
+// An OAuth state already presented to the login or register callback. The state is a signed
+// token valid 10 minutes; recording its ID here makes it single-use, across replicas. A row is
+// useless once expiresAt has passed and is deleted by the next callback.
+model UsedOAuthState {
+  id        String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}

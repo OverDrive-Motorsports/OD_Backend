@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	db "overdrive/services/auth-service/resources/db"
 	"overdrive/services/auth-service/src/core/domain"
 	"time"
@@ -215,11 +216,47 @@ func (r *SessionRepository) AddOAuthUser(ctx context.Context, email string, user
 	).Tx()
 
 	if err := r.client.Prisma.Transaction(createUser, createAccount).Exec(ctx); err != nil {
-		return nil, err
+		return nil, r.oauthRegistrationConflict(ctx, email, provider, subject, err)
 	}
 
 	user := mapUser(createUser.Result())
 	return &user, nil
+}
+
+// oauthRegistrationConflict explains a failed OAuth registration. Inside a transaction Prisma
+// reports a unique violation only as text, so instead of parsing it, the state is looked up: the
+// identity or the email now taken means a concurrent registration won the race (a 409, not a
+// 500). Anything else is returned as it came.
+func (r *SessionRepository) oauthRegistrationConflict(ctx context.Context, email string, provider domain.OAuthProviderType, subject string, cause error) error {
+	if linked, err := r.GetUserByOAuthAccount(ctx, provider, subject); err == nil && linked != nil {
+		return fmt.Errorf("%w: %w", domain.ErrOAuthAccountAlreadyLinked, cause)
+	}
+	if existing, err := r.GetUserByEmail(ctx, email); err == nil && existing != nil {
+		return fmt.Errorf("%w: %w", domain.ErrEmailAlreadyRegistered, cause)
+	}
+	return cause
+}
+
+// ConsumeOAuthState records stateID as used. Its primary key makes a second use fail, even by
+// a concurrent request on another replica. Expired rows, which no valid state can match any
+// more, are deleted on the way.
+func (r *SessionRepository) ConsumeOAuthState(ctx context.Context, stateID string, expiresAt time.Time) error {
+	_, err := r.client.UsedOAuthState.CreateOne(
+		db.UsedOAuthState.ID.Set(stateID),
+		db.UsedOAuthState.ExpiresAt.Set(expiresAt),
+	).Exec(ctx)
+	if err != nil {
+		if _, unique := db.IsErrUniqueConstraint(err); unique {
+			return domain.ErrInvalidOAuthState
+		}
+		return err
+	}
+	if _, err := r.client.UsedOAuthState.FindMany(
+		db.UsedOAuthState.ExpiresAt.Before(time.Now()),
+	).Delete().Exec(ctx); err != nil {
+		log.Printf("oauth: deleting expired used states: %v", err)
+	}
+	return nil
 }
 
 // DeleteUnverifiedUser deletes userID if, and only if, its email is still unverified: the

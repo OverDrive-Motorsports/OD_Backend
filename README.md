@@ -122,7 +122,8 @@ URLs). Upgrading a checkout that already has a database: see "Upgrading an exist
 | `GATEWAY_AUTH_TOKEN` | `gateway` | **required**, at least 32 bytes - bearer token for internal and scripted calls, accepted on `/v1/ingestion` only; never shipped in a client |
 | `GATEWAY_RATE_LIMIT_RPS` / `GATEWAY_RATE_LIMIT_BURST` | `gateway` | rate limiter tuning |
 | `GATEWAY_TRUSTED_PROXIES` | `gateway` | optional: IPs/CIDRs of reverse proxies in front of the gateway, whose `X-Forwarded-For` identifies clients for rate limiting; empty without a proxy |
-| `AUTH_JWT_SECRET` | `auth-service`, `gateway`, `user-data-service` | **required**, at least 32 bytes and not the template placeholder - the three refuse to start otherwise |
+| `AUTH_JWT_PRIVATE_KEY` | `auth-service` only | **required**: Ed25519 private key signing the access tokens. Generate the pair with `go run ./services/auth-service generate-jwt-key` |
+| `AUTH_JWT_PUBLIC_KEY` | `gateway`, `user-data-service` | **required**: the matching public key, to verify access tokens without being able to sign them (comma-separated keys during a rotation) |
 | `INTERNAL_INGESTION_TOKEN` | `ingestion-service`, `championship-service`, `race-data-service` | **required**, at least 32 bytes - protects `POST /internal/ingestion/batches` (sent by the ingestion dispatcher in `X-Internal-Token`) |
 | `AUTH_TRUSTED_PROXIES` | `auth-service` | optional: IPs/CIDRs of the gateway, whose `X-Client-IP` identifies clients for the login/refresh brute-force limits; Compose defaults it to Docker's private ranges. Empty: the TCP peer, so behind the gateway every client would share one per-IP limit |
 | `AUTH_EMAIL_VERIFICATION_URL` | `auth-service` | **required** (Compose default `http://localhost:3000/v1/auth/verify-email`): absolute http(s) URL, base of the links in verification emails - the public address of `GET /v1/auth/verify-email` |

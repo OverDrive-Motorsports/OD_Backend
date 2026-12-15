@@ -59,6 +59,16 @@ A pending email confirmation, sent at registration or on a resend. A user has at
 | `expiresAt` | `DateTime` | Yes | None | End of validity of the link (24 hours after sending) | `YYYY-MM-DDThh:mm:ssZ` |
 | `createdAt` | `DateTime` | Yes | Default `now()` | Time the link was sent | `YYYY-MM-DDThh:mm:ssZ` |
 
+### `UsedOAuthState`
+
+An OAuth `state` already presented to the login or register callback, so that it is accepted only once. It has no relation: the state is a signed token, valid 10 minutes, whose ID is recorded here when it is used.
+
+| Field | Type | Required | Constraints | Description | Example |
+| --- | --- | --- | --- | --- | --- |
+| `id` | `String` | Yes | Primary key | The state's ID (its `jti` claim, random) | `q3Zk9wQ1XyQ0b2fP0bJx4A` |
+| `expiresAt` | `DateTime` | Yes | Indexed | End of validity of the state; the row is useless after it | `YYYY-MM-DDThh:mm:ssZ` |
+| `createdAt` | `DateTime` | Yes | Default `now()` | Time the state was used | `YYYY-MM-DDThh:mm:ssZ` |
+
 ## Constraints and indexes
 
 | Item | Type | Description |
@@ -69,6 +79,8 @@ A pending email confirmation, sent at registration or on a resend. A user has at
 | `RotatedRefreshToken.tokenDigest` | Primary key | Two concurrent refreshes with the same token conflict: the second is treated as reuse |
 | `RotatedRefreshToken.sessionID -> AuthSession.id` | Foreign key, cascade | Retired tokens are deleted with their session |
 | `EmailVerification.userID -> User.id` | Foreign key, cascade | Pending confirmations are deleted with their account |
+| `UsedOAuthState.id` | Primary key | A state presented twice, even by two requests at once, conflicts: the second is refused |
+| `UsedOAuthState.expiresAt` | Index | Speeds up the deletion of expired rows |
 
 ## Notes
 
@@ -76,3 +88,4 @@ A pending email confirmation, sent at registration or on a resend. A user has at
 - `AuthSession` stores renewable authentication state
 - an expired session is deleted when it is next presented to refresh; others can be cleaned independently using `expiresAt`
 - `RotatedRefreshToken` grows by one row per refresh and is emptied with its session
+- `UsedOAuthState` holds one row per OAuth callback for at most 10 minutes: each callback deletes the expired rows

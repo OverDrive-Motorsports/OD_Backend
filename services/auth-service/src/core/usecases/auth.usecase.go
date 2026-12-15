@@ -21,13 +21,21 @@ import (
 	"sync"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
+// accessTokenLifetime is how long an access token is valid; the client refreshes it after.
+const accessTokenLifetime = 15 * time.Minute
+
 type AuthQueryUseCase struct {
-	repository     ports.SessionRepository
-	jwtSecret      string
+	repository ports.SessionRepository
+	// signer issues the access tokens (Ed25519, AUTH_JWT_PRIVATE_KEY) and verifier checks them
+	// with the matching public key.
+	signer   *authjwt.Signer
+	verifier *authjwt.Verifier
+	// oauthStateKey signs the OAuth state. Derived from the private key, so it is the same on
+	// every replica, but distinct from it: a state is never an access token, nor the reverse.
+	oauthStateKey  []byte
 	oauthProviders map[string]ports.OAuthProvider
 	// oauthProviderOrder keeps ListOAuthProviders deterministic.
 	oauthProviderOrder []string
@@ -48,10 +56,20 @@ type AuthQueryUseCase struct {
 
 // NewAuthQueryUseCase builds and returns an auth use case with its required dependencies.
 // oauthProviders are the enabled OAuth providers, addressed by their ID() in routes.
-func NewAuthQueryUseCase(repository ports.SessionRepository, jwtSecret string, oauthProviders ...ports.OAuthProvider) *AuthQueryUseCase {
+func NewAuthQueryUseCase(repository ports.SessionRepository, signer *authjwt.Signer, oauthProviders ...ports.OAuthProvider) *AuthQueryUseCase {
+	verifier, err := authjwt.NewVerifierFromKeys(signer.PublicKey())
+	if err != nil {
+		panic("access token verifier: " + err.Error())
+	}
+	stateKey, err := signer.DeriveSecret(oauthStatePurpose)
+	if err != nil {
+		panic("oauth state key: " + err.Error())
+	}
 	u := &AuthQueryUseCase{
 		repository:      repository,
-		jwtSecret:       jwtSecret,
+		signer:          signer,
+		verifier:        verifier,
+		oauthStateKey:   stateKey,
 		oauthProviders:  make(map[string]ports.OAuthProvider, len(oauthProviders)),
 		now:             time.Now,
 		comparePassword: bcrypt.CompareHashAndPassword,
@@ -292,20 +310,8 @@ func (u *AuthQueryUseCase) generateJWT(user *domain.User) (string, error) {
 	}
 	// No personal data: a JWT is only signed, not encrypted, and travels in headers, logs and
 	// browser storage. Clients needing the email or name ask for them; services key on `sub`.
-	now := time.Now()
-	claims := jwt.MapClaims{
-		"sub":  user.ID,
-		"role": string(role),
-		"iat":  now.Unix(),
-		"exp":  now.Add(15 * time.Minute).Unix(),
-	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signedToken, err := token.SignedString([]byte(u.jwtSecret))
-	if err != nil {
-		return "", err
-	}
-	return signedToken, nil
+	// The signer adds iss, aud and the at+jwt type that every consumer checks.
+	return u.signer.Sign(authjwt.Claims{UserID: user.ID, Role: string(role)}, time.Now(), accessTokenLifetime)
 }
 
 // VerifyToken parses and validates a bearer JWT issued by generateJWT, returning the
@@ -314,11 +320,7 @@ func (u *AuthQueryUseCase) generateJWT(user *domain.User) (string, error) {
 // Verification is delegated to shared/authjwt, the single implementation also used by the
 // gateway and user-data-service; every failure (expiry included) maps to ErrInvalidToken.
 func (u *AuthQueryUseCase) VerifyToken(tokenString string) (string, error) {
-	verifier, err := authjwt.NewVerifier(u.jwtSecret)
-	if err != nil {
-		return "", domain.ErrInvalidToken
-	}
-	userID, err := verifier.Verify(tokenString)
+	userID, err := u.verifier.Verify(tokenString)
 	if err != nil {
 		return "", domain.ErrInvalidToken
 	}

@@ -28,7 +28,7 @@ import (
 type Config struct {
 	HTTPPort            string
 	AuthToken           string
-	UserJWTSecret       string
+	UserJWTPublicKey    string
 	RateLimitRPS        float64
 	RateLimitBurst      float64
 	TrustedProxies      []*net.IPNet
@@ -64,7 +64,8 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	userJWTSecret, err := getRequiredEnv("AUTH_JWT_SECRET")
+	// The public key of auth-service: the gateway checks access tokens but cannot sign one.
+	userJWTPublicKey, err := getRequiredEnv("AUTH_JWT_PUBLIC_KEY")
 	if err != nil {
 		return Config{}, err
 	}
@@ -92,7 +93,7 @@ func Load() (Config, error) {
 	return Config{
 		HTTPPort:            httpPort,
 		AuthToken:           authToken,
-		UserJWTSecret:       userJWTSecret,
+		UserJWTPublicKey:    userJWTPublicKey,
 		RateLimitRPS:        rps,
 		RateLimitBurst:      burst,
 		TrustedProxies:      trustedProxies,

@@ -10,6 +10,13 @@ go run ./services/auth-service
 
 Default port: `3001`
 
+Access tokens are signed with `AUTH_JWT_PRIVATE_KEY` (Ed25519); the gateway and
+user-data-service verify them with the matching `AUTH_JWT_PUBLIC_KEY`. Print a new pair with:
+
+```bash
+go run ./services/auth-service generate-jwt-key
+```
+
 Database ownership: `auth-service` owns `AUTH_DATABASE_URL`, which should target its dedicated `overdrive_auth` database locally.
 
 ## Routes

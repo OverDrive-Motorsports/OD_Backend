@@ -14,16 +14,30 @@ JSON object.
 
 ## Access token
 
-The `token` returned by login, register, OAuth and refresh is an HS256 JWT valid 15 minutes:
+The `token` returned by login, OAuth and refresh is a JWT valid 15 minutes, signed with EdDSA
+(Ed25519). Only auth-service holds the private key (`AUTH_JWT_PRIVATE_KEY`); the gateway and
+user-data-service verify tokens with the public key (`AUTH_JWT_PUBLIC_KEY`) and cannot sign one.
 
-| Claim | Description |
-| --- | --- |
-| `sub` | User ID. The only source of the caller's identity in every service. |
-| `role` | `user` or `admin`, copied from `User.role` at each login and refresh. |
-| `iat`, `exp` | Issue and expiry times. |
+| Field | Where | Value |
+| --- | --- | --- |
+| `typ` | Header | `at+jwt` (an access token, RFC 9068). |
+| `kid` | Header | ID of the signing key, so verifiers holding several keys (during a rotation) pick the right one. |
+| `iss` | Claim | `overdrive-auth`. |
+| `aud` | Claim | `overdrive-api`. |
+| `sub` | Claim | User ID. The only source of the caller's identity in every service. |
+| `role` | Claim | `user` or `admin`, copied from `User.role` at each login and refresh. |
+| `iat`, `exp` | Claims | Issue and expiry times. |
 
-The token carries no personal data (no email, no name): it is signed, not encrypted, so anyone
-holding it can read it.
+Every consumer (auth-service's session routes, the gateway, user-data-service) checks the
+signature, `typ`, `iss`, `aud`, `exp`, `sub` and `role`, through the shared `shared/authjwt`
+package; a token failing any check is a `401`. The token carries no personal data (no email, no
+name): it is signed, not encrypted, so anyone holding it can read it.
+
+**Key rotation.** `go run ./services/auth-service generate-jwt-key` prints a new pair. Give the
+verifiers both public keys (`AUTH_JWT_PUBLIC_KEY=<new>,<old>`, comma-separated), then switch
+auth-service to the new private key; after 15 minutes (the last old token expired) drop the old
+public key. auth-service's own session routes only accept its current key, so a client holding
+an old token there gets a `401` and refreshes.
 
 ### Roles
 
@@ -74,14 +88,37 @@ Providers are pluggable (see `src/adapters/oauth/registry.go`); a provider is en
 its environment variables are set (e.g. `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`,
 `GOOGLE_OAUTH_REDIRECT_URL`).
 
+auth-service logs, at startup, each provider enabled (`oauth provider enabled: google`) or
+disabled, with the reason: none of its variables set, or the name of each one missing
+(`oauth provider disabled: google is missing GOOGLE_OAUTH_REDIRECT_URL`). Under Docker Compose
+the three Google variables come from the root `.env`.
+
 1. `GET /oauth/providers` lists the enabled providers.
 2. `GET /oauth/providers/{providerId}/authorize` returns `url`, `state` and `codeVerifier`. The
-   client stores `state` + `codeVerifier` (e.g. `sessionStorage`) and redirects the user to `url`.
-3. The provider redirects to the configured redirect URL with `?code=...&state=...`. The client
-   checks that `state` equals the stored one, then calls login or register with
-   `{ code, state, codeVerifier }`.
-4. If login returns `404` (no linked account), restart at step 2 and call register: an
-   authorization code is single-use.
+   client stores `state` + `codeVerifier` (e.g. `sessionStorage`, never shared between flows)
+   and redirects the user to `url`.
+3. The provider redirects to the configured redirect URL with `?code=...&state=...`.
+   **The client must check that this `state` is exactly the one it stored in step 2, and
+   otherwise stop the flow without calling auth-service** (and discard what it stored). This
+   check can only happen on the client: it is what stops a redirect the user did not start (an
+   attacker's link carrying the attacker's own `code` and `state`) from signing the user into the
+   attacker's account. Then call login or register with `{ code, state, codeVerifier }` - the
+   stored verifier.
+4. If login returns `404` (no linked account), restart at step 2 and call register: the
+   authorization code and the `state` are both single-use.
+
+auth-service checks the `state` too, before contacting the provider:
+
+- it was issued by this deployment for this provider, less than 10 minutes ago. The `state` is
+  signed with a key of its own (derived from, but distinct from, the access-token key): an access
+  token is never accepted as a `state`, nor a `state` as an access token;
+- it was issued together with the `codeVerifier` sent alongside it: a `state` paired with another
+  flow's verifier is refused (and stays usable by its own flow);
+- it was never used: the first callback presenting it, login or register, uses it up, even if
+  the provider then refuses the code. A replay, or a second concurrent request, is refused.
+
+Each of these refusals is `401 UNAUTHORIZED` with `invalid, expired or already used oauth state`:
+restart at step 2.
 
 ## Endpoint
 
@@ -106,7 +143,7 @@ Status: `200 OK`
 ```json
 {
   "url": "https://accounts.google.com/o/oauth2/v2/auth?...",
-  "state": "<signed, expires in 10 minutes>",
+  "state": "<signed, single-use, expires in 10 minutes>",
   "codeVerifier": "<PKCE verifier, keep client-side>"
 }
 ```
@@ -141,10 +178,11 @@ Status: `200 OK`, same body as `POST /login`.
 | --- | --- |
 | `400` | Malformed body. |
 | `413` | Body over 16 KiB. |
-| `401` | Invalid/expired `state`, or the provider rejected the code. |
-| `403` | The provider does not report the email as verified. |
-| `404` | Unknown provider, or (login) no account linked to this identity. |
-| `409` | (register) Identity already linked, or the email belongs to an existing account. |
+| `401` | `UNAUTHORIZED`: `state` invalid, expired, issued for another provider, already used, or not issued with this `codeVerifier` (message `invalid, expired or already used oauth state`); or the provider rejected the code (`oauth authentication failed`). Restart the flow. |
+| `403` | `FORBIDDEN`: the provider does not report the email as verified. |
+| `404` | `OAUTH_PROVIDER_NOT_FOUND`: unknown provider. `OAUTH_ACCOUNT_NOT_FOUND`: (login) no account linked to this identity. |
+| `409` | (register) `OAUTH_ACCOUNT_ALREADY_EXISTS`: the identity is already linked, including when two registrations of the same identity run at once (one succeeds, the other gets this). `EMAIL_ALREADY_EXISTS`: the email belongs to another account. |
+| `429` | (register) Too many account creations from this IP (see "Brute-force protection"), with `Retry-After`. |
 
 ## Brute-force protection
 

@@ -283,7 +283,7 @@ func classifyOAuthErr(err error) *apierror.Error {
 	case errors.Is(err, domain.ErrUnknownOAuthProvider):
 		return apierror.NotFound("OAUTH_PROVIDER", "unknown oauth provider", nil)
 	case errors.Is(err, domain.ErrInvalidOAuthState):
-		return apierror.Unauthorized("invalid or expired oauth state", nil)
+		return apierror.Unauthorized("invalid, expired or already used oauth state", nil)
 	case errors.Is(err, domain.ErrOAuthExchangeFailed):
 		return apierror.Unauthorized("oauth authentication failed", err)
 	case errors.Is(err, domain.ErrOAuthEmailNotVerified):

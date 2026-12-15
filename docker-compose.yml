@@ -128,7 +128,8 @@ services:
       HTTP_PORT: "3001"
       APP_VERSION: ${APP_VERSION:-dev}
       AUTH_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_auth?schema=public
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
+      # Only auth-service gets the private key: it alone signs access tokens.
+      AUTH_JWT_PRIVATE_KEY: ${AUTH_JWT_PRIVATE_KEY}
       # Peers whose X-Client-IP (set by the gateway) identifies the client for the brute-force
       # limits: the gateway, on the Compose network (Docker's private address pools).
       AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
@@ -166,7 +167,7 @@ services:
       HTTP_PORT: "3002"
       APP_VERSION: ${APP_VERSION:-dev}
       USER_DATA_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_user_data?schema=public
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
+      AUTH_JWT_PUBLIC_KEY: ${AUTH_JWT_PUBLIC_KEY}
     ports:
       - "127.0.0.1:3002:3002"
     healthcheck:
@@ -270,7 +271,7 @@ services:
       HTTP_PORT: "3000"
       APP_VERSION: ${APP_VERSION:-dev}
       GATEWAY_AUTH_TOKEN: ${GATEWAY_AUTH_TOKEN}
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
+      AUTH_JWT_PUBLIC_KEY: ${AUTH_JWT_PUBLIC_KEY}
       GATEWAY_RATE_LIMIT_RPS: ${GATEWAY_RATE_LIMIT_RPS}
       GATEWAY_RATE_LIMIT_BURST: ${GATEWAY_RATE_LIMIT_BURST}
       GATEWAY_TRUSTED_PROXIES: ${GATEWAY_TRUSTED_PROXIES:-}

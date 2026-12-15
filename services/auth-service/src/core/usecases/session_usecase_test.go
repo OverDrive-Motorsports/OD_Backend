@@ -92,6 +92,10 @@ func (f *recordingSessionRepository) DeleteSession(ctx context.Context, sessionI
 	panic("not used by SessionQueryUseCase")
 }
 
+func (f *recordingSessionRepository) ConsumeOAuthState(ctx context.Context, stateID string, expiresAt time.Time) error {
+	panic("not used by SessionQueryUseCase")
+}
+
 func (f *recordingSessionRepository) DeleteUnverifiedUser(ctx context.Context, userID string) (bool, error) {
 	panic("not used by SessionQueryUseCase")
 }

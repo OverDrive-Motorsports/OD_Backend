@@ -10,7 +10,7 @@ Every proxied prefix has an access level (`gateway/internal/config/routes_*.go`)
 | Access | Prefixes | Expected `Authorization` |
 | --- | --- | --- |
 | Public | `/v1/auth/login`, `/v1/auth/register`, `/v1/auth/refresh`, `/v1/auth/logout`, `/v1/auth/verify-email/...`, `/v1/auth/oauth/...` (and the same under `/auth`) | none |
-| User | the rest of `/v1/auth` (the session routes) and of `/auth`, `/v1/presets` (and `/presets`), `/v1/championship`, `/v1/race-data` | `Bearer <access token>`, the JWT returned by login, register, OAuth or refresh, verified with `AUTH_JWT_SECRET`. Any role. The gateway token is **refused**. |
+| User | the rest of `/v1/auth` (the session routes) and of `/auth`, `/v1/presets` (and `/presets`), `/v1/championship`, `/v1/race-data` | `Bearer <access token>`, the JWT returned by login, OAuth or refresh, verified with auth-service's public key `AUTH_JWT_PUBLIC_KEY`. Any role. The gateway token is **refused**. |
 | Admin | `/v1/ingestion` | `Bearer <access token>` whose `role` claim is `admin`, or `Bearer <GATEWAY_AUTH_TOKEN>` for internal and scripted calls |
 
 Rejections carry the code that tells the client what to do, the same codes the services answer

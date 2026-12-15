@@ -49,7 +49,7 @@ func withRecordingMailer(uc *AuthQueryUseCase) (*recordingMailer, *[]string) {
 // (its own parameters kept).
 func TestRegister_SendsVerificationLink(t *testing.T) {
 	repo := &fakeSessionRepository{}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 	mailer, _ := withRecordingMailer(uc)
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	uc.now = fixedClock(now)
@@ -78,7 +78,7 @@ func TestRegister_SendsVerificationLink(t *testing.T) {
 // TestRegister_SucceedsWhenTheEmailFails proves a failed delivery does not fail the registration
 // (the account exists, the user can ask for a resend) and is logged.
 func TestRegister_SucceedsWhenTheEmailFails(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret)
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner)
 	mailer, logs := withRecordingMailer(uc)
 	mailer.err = errors.New("smtp down")
 
@@ -100,7 +100,7 @@ func TestLogin_UnverifiedAccount(t *testing.T) {
 		},
 		addUserSessionErr: errors.New("no session for an unverified account"),
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	if _, err := uc.Login(context.Background(), "new@example.com", "password123"); !errors.Is(err, domain.ErrEmailNotVerified) {
 		t.Fatalf("right password: err = %v, want ErrEmailNotVerified", err)
@@ -118,7 +118,7 @@ func TestVerifyEmail(t *testing.T) {
 		"live":    {UserID: "user-1", ExpiresAt: now.Add(time.Hour)},
 		"expired": {UserID: "user-2", ExpiresAt: now},
 	}}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 	uc.now = fixedClock(now)
 
 	if err := uc.VerifyEmail(context.Background(), "live"); err != nil {
@@ -151,7 +151,7 @@ func TestResendEmailVerification(t *testing.T) {
 		"verified@example.com": {ID: "verified", Email: "verified@example.com", PasswordHash: "h", EmailVerified: true},
 		"oauth@example.com":    {ID: "oauth", Email: "oauth@example.com", UsesOAuth: true, EmailVerified: true},
 	}}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 	mailer, _ := withRecordingMailer(uc)
 
 	for _, email := range []string{" Pending@Example.com", "pending@example.com", "verified@example.com", "oauth@example.com", "nobody@example.com", "not an email"} {
@@ -196,7 +196,7 @@ func TestRegister_AbandonedRegistration(t *testing.T) {
 			if tc.verification != nil {
 				repo.verifications = map[string]domain.EmailVerification{"old-token": *tc.verification}
 			}
-			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			uc := NewAuthQueryUseCase(repo, testSigner)
 			withRecordingMailer(uc)
 			uc.now = fixedClock(now)
 

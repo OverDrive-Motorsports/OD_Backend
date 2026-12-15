@@ -31,6 +31,12 @@ erDiagram
         datetime createdAt
     }
 
+    USED_OAUTH_STATE {
+        string id PK
+        datetime expiresAt
+        datetime createdAt
+    }
+
     OAUTH_ACCOUNT {
         string id PK
         string userID FK

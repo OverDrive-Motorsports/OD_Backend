@@ -25,11 +25,20 @@ import (
 
 	db "overdrive/services/auth-service/resources/db"
 	"overdrive/services/auth-service/src/core/domain"
+	"overdrive/services/auth-service/src/core/ports"
 	"overdrive/services/auth-service/src/core/usecases"
+	"overdrive/shared/authjwt"
 )
 
-// integrationJWTSecret signs the access tokens of the end-to-end refresh test (32 bytes or more).
-const integrationJWTSecret = "integration-secret-0123456789abcdef-0123456789"
+// integrationSigner signs the access tokens of the end-to-end tests (a fresh key per run).
+var integrationSigner = func() *authjwt.Signer {
+	private, _ := authjwt.GenerateKey()
+	signer, err := authjwt.NewSigner(private)
+	if err != nil {
+		panic(err)
+	}
+	return signer
+}()
 
 // integrationClient connects to the database named by INTEGRATION_DATABASE_URL, or skips the
 // test when it is unset (plain `go test`). The database name must end with "_test": the tests
@@ -201,7 +210,7 @@ func TestIntegrationRefresh_ExpiredSessionDeleted(t *testing.T) {
 	repo := NewSessionRepository(client)
 	ctx := context.Background()
 	user, password := addPasswordUser(t, repo)
-	uc := usecases.NewAuthQueryUseCase(repo, integrationJWTSecret)
+	uc := usecases.NewAuthQueryUseCase(repo, integrationSigner)
 
 	login, err := uc.Login(ctx, user.Email, password)
 	if err != nil {
@@ -227,7 +236,7 @@ func TestIntegrationLogout_RevokesSession(t *testing.T) {
 	repo := NewSessionRepository(integrationClient(t))
 	ctx := context.Background()
 	user, password := addPasswordUser(t, repo)
-	uc := usecases.NewAuthQueryUseCase(repo, integrationJWTSecret)
+	uc := usecases.NewAuthQueryUseCase(repo, integrationSigner)
 
 	login, err := uc.Login(ctx, user.Email, password)
 	if err != nil {
@@ -255,7 +264,7 @@ func TestIntegrationRefresh_ReusedTokenRevokesSession(t *testing.T) {
 	repo := NewSessionRepository(integrationClient(t))
 	ctx := context.Background()
 	user, password := addPasswordUser(t, repo)
-	uc := usecases.NewAuthQueryUseCase(repo, integrationJWTSecret)
+	uc := usecases.NewAuthQueryUseCase(repo, integrationSigner)
 
 	login, err := uc.Login(ctx, user.Email, password)
 	if err != nil {
@@ -284,7 +293,7 @@ func TestIntegrationRemoveUserSession_Revocation(t *testing.T) {
 	ctx := context.Background()
 	owner, password := addPasswordUser(t, repo)
 	other, _ := addPasswordUser(t, repo)
-	uc := usecases.NewAuthQueryUseCase(repo, integrationJWTSecret)
+	uc := usecases.NewAuthQueryUseCase(repo, integrationSigner)
 
 	login, err := uc.Login(ctx, owner.Email, password)
 	if err != nil {
@@ -373,6 +382,147 @@ func TestIntegrationAddOAuthUser_IsAtomic(t *testing.T) {
 	}
 }
 
+// identityProvider is an OAuth provider whose code exchange always yields the same identity,
+// standing in for Google in the end-to-end OAuth tests.
+type identityProvider struct{ identity domain.OAuthIdentity }
+
+func (p identityProvider) ID() string                     { return "google" }
+func (p identityProvider) Name() string                   { return "Google" }
+func (p identityProvider) Type() domain.OAuthProviderType { return domain.OAuthProviderGoogle }
+func (p identityProvider) AuthCodeURL(state string, challenge string) string {
+	return "https://provider.test/auth"
+}
+func (p identityProvider) ExchangeCode(ctx context.Context, code string, verifier string) (*domain.OAuthIdentity, error) {
+	identity := p.identity
+	return &identity, nil
+}
+
+var _ ports.OAuthProvider = identityProvider{}
+
+// TestIntegrationOAuthRegister_Concurrent proves, end to end on the real repository, that
+// registering the same provider identity several times at once (each request with its own
+// state) creates one account: exactly one registration succeeds, and every other one gets
+// ErrOAuthAccountAlreadyLinked or, when it lost on the email, ErrEmailAlreadyRegistered - both
+// answered 409 - never another error (a 500).
+func TestIntegrationOAuthRegister_Concurrent(t *testing.T) {
+	repo := NewSessionRepository(integrationClient(t))
+	ctx := context.Background()
+	suffix := uniqueSuffix(t)
+	email, subject := "oauth-race-"+suffix+"@example.com", "subject-race-"+suffix
+	uc := usecases.NewAuthQueryUseCase(repo, integrationSigner, identityProvider{identity: domain.OAuthIdentity{
+		Subject: subject, Email: email, EmailVerified: true, DisplayName: "Racer",
+	}})
+	const attempts = 8
+	callbacks := make([]domain.OAuthCallback, attempts)
+	for i := range callbacks {
+		auth, err := uc.OAuthAuthorize("google")
+		if err != nil {
+			t.Fatal(err)
+		}
+		callbacks[i] = domain.OAuthCallback{Code: "code", State: auth.State, CodeVerifier: auth.CodeVerifier}
+	}
+
+	var wg sync.WaitGroup
+	results := make(chan error, attempts)
+	for _, callback := range callbacks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := uc.OAuthRegister(ctx, "google", callback, "")
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	succeeded := 0
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, domain.ErrOAuthAccountAlreadyLinked), errors.Is(err, domain.ErrEmailAlreadyRegistered):
+		default:
+			t.Fatalf("losing registration: err = %v, want a conflict", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("%d registrations succeeded, want exactly 1", succeeded)
+	}
+	if user, err := repo.GetUserByOAuthAccount(ctx, domain.OAuthProviderGoogle, subject); err != nil || user == nil || user.Email != email {
+		t.Fatalf("linked user = %+v, %v", user, err)
+	}
+}
+
+// TestIntegrationAddOAuthUser_ConflictErrors proves the repository names the conflict when an
+// OAuth registration fails on a unique constraint: the identity already linked, or its email
+// already taken by another account.
+func TestIntegrationAddOAuthUser_ConflictErrors(t *testing.T) {
+	repo := NewSessionRepository(integrationClient(t))
+	ctx := context.Background()
+	suffix := uniqueSuffix(t)
+	email, subject := "oauth-conflict-"+suffix+"@example.com", "subject-conflict-"+suffix
+	if _, err := repo.AddOAuthUser(ctx, email, "first", domain.OAuthProviderGoogle, subject); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AddOAuthUser(ctx, "other-"+suffix+"@example.com", "x", domain.OAuthProviderGoogle, subject); !errors.Is(err, domain.ErrOAuthAccountAlreadyLinked) {
+		t.Fatalf("same identity: err = %v, want ErrOAuthAccountAlreadyLinked", err)
+	}
+	if _, err := repo.AddOAuthUser(ctx, email, "x", domain.OAuthProviderGoogle, "other-"+subject); !errors.Is(err, domain.ErrEmailAlreadyRegistered) {
+		t.Fatalf("same email: err = %v, want ErrEmailAlreadyRegistered", err)
+	}
+}
+
+// TestIntegrationConsumeOAuthState proves a state is accepted once, even when presented by
+// several requests at once (exactly one succeeds, the others get ErrInvalidOAuthState), and that
+// expired rows are deleted while unexpired ones are kept.
+func TestIntegrationConsumeOAuthState(t *testing.T) {
+	client := integrationClient(t)
+	repo := NewSessionRepository(client)
+	ctx := context.Background()
+	suffix := uniqueSuffix(t)
+	expiresAt := time.Now().Add(10 * time.Minute)
+
+	const attempts = 8
+	var wg sync.WaitGroup
+	results := make(chan error, attempts)
+	for i := 0; i < attempts; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- repo.ConsumeOAuthState(ctx, "state-"+suffix, expiresAt)
+		}()
+	}
+	wg.Wait()
+	close(results)
+	succeeded := 0
+	for err := range results {
+		if err == nil {
+			succeeded++
+		} else if !errors.Is(err, domain.ErrInvalidOAuthState) {
+			t.Fatalf("replayed state: err = %v, want ErrInvalidOAuthState", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("%d uses succeeded, want exactly 1", succeeded)
+	}
+
+	if _, err := client.UsedOAuthState.CreateOne(
+		db.UsedOAuthState.ID.Set("expired-"+suffix),
+		db.UsedOAuthState.ExpiresAt.Set(time.Now().Add(-time.Minute)),
+	).Exec(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ConsumeOAuthState(ctx, "next-"+suffix, expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"expired-" + suffix: false, "state-" + suffix: true, "next-" + suffix: true} {
+		_, err := client.UsedOAuthState.FindUnique(db.UsedOAuthState.ID.Equals(id)).Exec(ctx)
+		if found := err == nil; found != want {
+			t.Fatalf("row %s kept = %v (err %v), want %v", id, found, err, want)
+		}
+	}
+}
+
 // TestIntegrationAddUser_ConcurrentRegistration proves the email unique constraint holds when
 // the same email registers several times at once: exactly one insert succeeds and every other
 // one gets domain.ErrEmailAlreadyRegistered (the use case's existence check runs before the
@@ -421,7 +571,7 @@ func TestIntegrationAddUser_ConcurrentRegistration(t *testing.T) {
 func TestIntegrationRegister_EmailUniqueCaseInsensitively(t *testing.T) {
 	repo := NewSessionRepository(integrationClient(t))
 	ctx := context.Background()
-	uc := usecases.NewAuthQueryUseCase(repo, integrationJWTSecret)
+	uc := usecases.NewAuthQueryUseCase(repo, integrationSigner)
 	suffix := uniqueSuffix(t)
 	const password = "integration-password"
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
@@ -473,7 +623,7 @@ func TestIntegrationEmailVerification_Flow(t *testing.T) {
 	ctx := context.Background()
 	mailer := make(channelMailer, 2)
 	base, _ := url.Parse("https://api.example.com/v1/auth/verify-email")
-	uc := usecases.NewAuthQueryUseCase(repo, integrationJWTSecret).WithEmailVerification(mailer, base)
+	uc := usecases.NewAuthQueryUseCase(repo, integrationSigner).WithEmailVerification(mailer, base)
 	email := "verify-" + uniqueSuffix(t) + "@example.com"
 	tokenOf := func(message domain.Email) string {
 		t.Helper()

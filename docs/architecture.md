@@ -40,7 +40,8 @@ handful of real `curl` calls as worked examples. For "how do I run this," see
   upstream prefix (`/v1/presets/...` reaches user-data-service as `/presets/...`).
   It has no database and no business logic of its own.
 - **`auth-service`** owns users and their sessions, and issues the access tokens
-  (HS256 JWT, `sub` = user ID, `role` = `user` or `admin`, 15 min) and refresh tokens.
+  (EdDSA JWT signed with its private key, `sub` = user ID, `role` = `user` or `admin`, 15 min)
+  and refresh tokens. The other components only hold the public key.
 - **`user-data-service`** stores per-user data (today: layout presets). It is the only
   service that re-verifies the user's JWT itself and scopes every query to that user.
 - **`championship-service`** and **`race-data-service`** each own a private Postgres
@@ -261,7 +262,7 @@ curl -X POST $GW/v1/presets -H "Authorization: Bearer $TOKEN" \
 
 1. The gateway sees the `/v1/presets` prefix, declared with the user access level
    in `routes_user_data.go`, and uses **`RequireUserToken`**: the header must carry
-   a valid access token, verified with `shared/authjwt` and `AUTH_JWT_SECRET`. The
+   a valid access token, verified with `shared/authjwt` and `AUTH_JWT_PUBLIC_KEY`. The
    401 code tells the client what to do: `UNAUTHORIZED` (no token), `TOKEN_EXPIRED`
    (call `/v1/auth/refresh`), `INVALID_TOKEN` (log in again).
 2. The route's upstream prefix is `/presets`, so `POST /presets` reaches

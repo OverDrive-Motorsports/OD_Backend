@@ -28,23 +28,32 @@ First, create the root `../.env` from the template:
 cp .env.template .env
 ```
 
-Every secret ships empty: fill `POSTGRES_PASSWORD`, `GATEWAY_AUTH_TOKEN`, `AUTH_JWT_SECRET` and
+Every secret ships empty: fill `POSTGRES_PASSWORD`, `GATEWAY_AUTH_TOKEN` and
 `INTERNAL_INGESTION_TOKEN`, generating each value with:
 
 ```bash
 openssl rand -hex 32
 ```
 
-There is deliberately no default: the services refuse to start when `AUTH_JWT_SECRET` or
-`INTERNAL_INGESTION_TOKEN` is missing or shorter than 32 bytes, and a **new** Postgres volume
+and the access-token key pair `AUTH_JWT_PRIVATE_KEY` / `AUTH_JWT_PUBLIC_KEY`, whose two lines
+this prints, ready to paste:
+
+```bash
+go run ./services/auth-service generate-jwt-key
+```
+
+There is deliberately no default: the services refuse to start when a key is missing or not an
+Ed25519 key of the right kind, or `INTERNAL_INGESTION_TOKEN` is missing or shorter than 32 bytes, and a **new** Postgres volume
 refuses an empty password. The failing container exits and `docker compose up` stops with
 `dependency failed to start` until the `../.env` is complete.
 
 **Upgrading an existing checkout.** Postgres only reads `POSTGRES_PASSWORD` when it creates its
 volume: an existing `overdrive-postgres-data` volume keeps the password it was created with.
 After pulling this change:
-1. Add `INTERNAL_INGESTION_TOKEN` to your `../.env`, and regenerate `AUTH_JWT_SECRET` if it is
-   shorter than 32 bytes or still `change-me-in-production`.
+1. Add `INTERNAL_INGESTION_TOKEN` to your `../.env`. Replace `AUTH_JWT_SECRET`, no longer used,
+   with `AUTH_JWT_PRIVATE_KEY` and `AUTH_JWT_PUBLIC_KEY` (see above), also in
+   `services/*/.env` and `gateway/.env` if you run services outside Compose. Users must log in
+   again or refresh: access tokens signed with the old secret are refused.
 2. To change the database password, either keep your data and update it in place before
    restarting (replace `postgres` with your `POSTGRES_USER` if you changed it):
    ```bash

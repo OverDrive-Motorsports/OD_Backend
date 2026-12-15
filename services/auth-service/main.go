@@ -58,10 +58,21 @@ var registrationAttemptPolicy = throttle.Policy{
 	MaxKeys:      100_000,
 }
 
-// main serves without argument; `healthcheck` probes the running service (see bootstrap.Main).
-// It exits non-zero on failure.
+// main serves without argument; `healthcheck` probes the running service (see bootstrap.Main),
+// and `generate-jwt-key` prints a new access-token key pair. It exits non-zero on failure.
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "generate-jwt-key" {
+		printJWTKeyPair()
+		return
+	}
 	bootstrap.Main("auth-service", run)
+}
+
+// printJWTKeyPair prints a new Ed25519 key pair as the two env lines to copy: the private key
+// stays with auth-service, the public key goes to every service verifying access tokens.
+func printJWTKeyPair() {
+	private, public := authjwt.GenerateKey()
+	fmt.Printf("AUTH_JWT_PRIVATE_KEY=%s\nAUTH_JWT_PUBLIC_KEY=%s\n", private, public)
 }
 
 // run wires the dependencies and serves until SIGINT/SIGTERM. Returning instead of calling
@@ -79,11 +90,15 @@ func run() error {
 		return err
 	}
 
-	// Required, no insecure fallback: if this were allowed to default to a
-	// well-known value, anyone reading this repo could forge valid session tokens.
-	jwtSecret := os.Getenv("AUTH_JWT_SECRET")
-	if err := authjwt.ValidateSecret(jwtSecret); err != nil {
-		return fmt.Errorf("AUTH_JWT_SECRET: %w (generate one with: openssl rand -hex 32)", err)
+	// Required, no fallback: only auth-service holds this key, the other services verify the
+	// access tokens with its public half and so can't sign any.
+	signer, err := authjwt.NewSigner(os.Getenv("AUTH_JWT_PRIVATE_KEY"))
+	if err != nil {
+		return fmt.Errorf("AUTH_JWT_PRIVATE_KEY: %w (generate a key pair with: go run ./services/auth-service generate-jwt-key)", err)
+	}
+	log.Printf("access tokens signed with key %s", authjwt.KeyID(signer.PublicKey())) // #nosec G706 -- base64url of a hash: no control characters
+	if os.Getenv("AUTH_JWT_SECRET") != "" {
+		log.Printf("AUTH_JWT_SECRET is set but no longer used (access tokens are signed with AUTH_JWT_PRIVATE_KEY): remove it")
 	}
 
 	client := db.NewClient()
@@ -101,7 +116,7 @@ func run() error {
 	sessionRepository := prismaadapter.NewSessionRepository(client)
 	sessionUseCase := usecases.NewSessionQueryUseCase(sessionRepository)
 	sessionController := httpadapter.NewSessionController(sessionUseCase)
-	oauthProviders := oauthadapter.LoadProviders(os.Getenv)
+	oauthProviders := oauthadapter.LoadProviders(os.Getenv, log.Printf)
 	accountLimiter, err := throttle.NewLimiter(accountAttemptPolicy)
 	if err != nil {
 		return err
@@ -132,7 +147,7 @@ func run() error {
 	}
 
 	authUseCase := usecases.NewThrottledAuthUseCase(
-		usecases.NewAuthQueryUseCase(sessionRepository, jwtSecret, oauthProviders...).WithEmailVerification(mailer, verificationURL),
+		usecases.NewAuthQueryUseCase(sessionRepository, signer, oauthProviders...).WithEmailVerification(mailer, verificationURL),
 		accountLimiter, ipLimiter, registrationLimiter, log.Printf,
 	)
 	authController := httpadapter.NewAuthController(authUseCase)

@@ -19,24 +19,32 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"overdrive/gateway/internal/config"
+	"overdrive/shared/authjwt"
 )
 
 const (
 	testGatewayToken = "gateway-token-0123456789abcdef-0123456789abcdef"
-	testJWTSecret    = "jwt-secret-0123456789abcdef-0123456789abcdef"
 )
+
+// testSigner plays auth-service; the gateway is configured with testPublicKey only.
+var testSigner, testPublicKey = func() (*authjwt.Signer, string) {
+	private, public := authjwt.GenerateKey()
+	signer, err := authjwt.NewSigner(private)
+	if err != nil {
+		panic(err)
+	}
+	return signer, public
+}()
 
 // loadTestConfig loads a real gateway configuration (through config.Load) whose every
 // upstream is the given URL, from a gateway/.env in a temporary working directory.
-func loadTestConfig(t *testing.T, upstream string, jwtSecret string) config.Config {
+func loadTestConfig(t *testing.T, upstream string, jwtPublicKey string) config.Config {
 	t.Helper()
 	env := map[string]string{
 		"HTTP_PORT":                 "3000",
 		"GATEWAY_AUTH_TOKEN":        testGatewayToken,
-		"AUTH_JWT_SECRET":           jwtSecret,
+		"AUTH_JWT_PUBLIC_KEY":       jwtPublicKey,
 		"GATEWAY_RATE_LIMIT_RPS":    "1000",
 		"GATEWAY_RATE_LIMIT_BURST":  "1000",
 		"GATEWAY_TRUSTED_PROXIES":   "",
@@ -69,34 +77,31 @@ func loadTestConfig(t *testing.T, upstream string, jwtSecret string) config.Conf
 	return cfg
 }
 
-// signJWT returns an HS256 token for the user with the given role ("" = no role claim).
-func signJWT(t *testing.T, secret string, role string) string {
+// signJWT returns an access token of signer for the user with the given role.
+func signJWT(t *testing.T, signer *authjwt.Signer, role string) string {
 	t.Helper()
-	claims := jwt.MapClaims{"sub": "user-1", "exp": time.Now().Add(time.Minute).Unix()}
-	if role != "" {
-		claims["role"] = role
-	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+	token, err := signer.Sign(authjwt.Claims{UserID: "user-1", Role: role}, time.Now(), time.Minute)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
 	return token
 }
 
-// TestBuild_RefusesWeakJWTSecret proves the runtime is not built when AUTH_JWT_SECRET is too
-// short: config.Load only checks it is present, the user token validator enforces its strength.
-func TestBuild_RefusesWeakJWTSecret(t *testing.T) {
-	cfg := loadTestConfig(t, "http://127.0.0.1:1", "short-secret")
+// TestBuild_RefusesInvalidJWTPublicKey proves the runtime is not built when AUTH_JWT_PUBLIC_KEY
+// is not an Ed25519 public key (an old shared secret, say): config.Load only checks it is
+// present, the user token validator parses it.
+func TestBuild_RefusesInvalidJWTPublicKey(t *testing.T) {
+	cfg := loadTestConfig(t, "http://127.0.0.1:1", "jwt-secret-0123456789abcdef-0123456789abcdef")
 
 	if _, err := Build(cfg); err == nil {
-		t.Fatal("expected Build to refuse a short AUTH_JWT_SECRET")
+		t.Fatal("expected Build to refuse a value that is not a public key")
 	}
 }
 
 // TestBuild_WiresAccessRules proves the validators are wired to the right routes: public auth
 // routes need nothing, user routes take any valid user JWT but not the gateway token, admin
 // routes take an admin JWT or the gateway token but not a user JWT, and a JWT signed with
-// another secret is refused.
+// another key is refused.
 func TestBuild_WiresAccessRules(t *testing.T) {
 	var mu sync.Mutex
 	var reached []string
@@ -108,7 +113,7 @@ func TestBuild_WiresAccessRules(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	runtime, err := Build(loadTestConfig(t, upstream.URL, testJWTSecret))
+	runtime, err := Build(loadTestConfig(t, upstream.URL, testPublicKey))
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -118,9 +123,14 @@ func TestBuild_WiresAccessRules(t *testing.T) {
 		}
 	})
 
-	userJWT := signJWT(t, testJWTSecret, "")
-	adminJWT := signJWT(t, testJWTSecret, "admin")
-	foreignJWT := signJWT(t, "another-secret-0123456789abcdef-0123456789", "admin")
+	otherPrivate, _ := authjwt.GenerateKey()
+	otherSigner, err := authjwt.NewSigner(otherPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userJWT := signJWT(t, testSigner, "user")
+	adminJWT := signJWT(t, testSigner, "admin")
+	foreignJWT := signJWT(t, otherSigner, "admin")
 
 	cases := []struct {
 		name, method, path, token string

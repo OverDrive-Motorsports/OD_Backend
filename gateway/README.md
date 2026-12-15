@@ -183,7 +183,7 @@ with `openssl rand -hex 32`.
 | --- | --- | --- | --- |
 | `HTTP_PORT` | Yes | `3000` | Gateway listen port |
 | `GATEWAY_AUTH_TOKEN` | Yes | *(generated, ≥ 32 bytes)* | Bearer token for internal and scripted calls, accepted on the admin routes only, compared in constant time; never shipped in a client; the gateway refuses to start with a shorter value |
-| `AUTH_JWT_SECRET` | Yes | *(generated, ≥ 32 bytes)* | Verifies user access tokens (and their role) on the user and admin routes; the gateway refuses to start with a weak value |
+| `AUTH_JWT_PUBLIC_KEY` | Yes | *(auth-service's public key)* | Verifies user access tokens (and their role) on the user and admin routes; the gateway cannot sign tokens with it. Refuses to start without a valid Ed25519 public key |
 | `GATEWAY_RATE_LIMIT_RPS` | Yes | `10` | Rate-limiter refill (tokens/sec) |
 | `GATEWAY_RATE_LIMIT_BURST` | Yes | `20` | Rate-limiter burst capacity |
 | `GATEWAY_TRUSTED_PROXIES` | No | `10.0.0.0/8, 192.0.2.7` | Reverse proxies in front of the gateway. Clients are rate-limited by TCP peer address; only these proxies' `X-Forwarded-For` is read (right to left). Empty: no proxy. The client IP so resolved is also sent upstream in `X-Client-IP` (any client value replaced), which auth-service uses for its brute-force limits |

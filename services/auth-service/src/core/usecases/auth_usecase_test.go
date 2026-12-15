@@ -25,9 +25,17 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// testJWTSecret is long enough for authjwt.ValidateSecret (32 bytes minimum), which
-// VerifyToken goes through.
-const testJWTSecret = "test-secret-long-enough-for-hs256-keys"
+// testSigner signs the access tokens of the tests (a fresh Ed25519 key per run).
+var testSigner = newTestSigner()
+
+func newTestSigner() *authjwt.Signer {
+	private, _ := authjwt.GenerateKey()
+	signer, err := authjwt.NewSigner(private)
+	if err != nil {
+		panic(err)
+	}
+	return signer
+}
 
 // fakeSessionRepository is an in-memory ports.SessionRepository used to exercise
 // AuthQueryUseCase without a DB. Each method's behavior is driven by the struct's fields so
@@ -67,6 +75,9 @@ type fakeSessionRepository struct {
 	addOAuthUserErr error
 	addedOAuthUser  *domain.User
 	addedOAuthLink  string
+	// usedOAuthStates records the consumed states, like the UsedOAuthState table.
+	usedOAuthStates      map[string]time.Time
+	consumeOAuthStateErr error
 }
 
 func (f *fakeSessionRepository) GetUserByOAuthAccount(ctx context.Context, provider domain.OAuthProviderType, subject string) (*domain.User, error) {
@@ -80,6 +91,20 @@ func (f *fakeSessionRepository) AddOAuthUser(ctx context.Context, email string, 
 	f.addedOAuthUser = &domain.User{ID: "oauth-user", Email: email, DisplayName: username, UsesOAuth: true}
 	f.addedOAuthLink = string(provider) + ":" + subject
 	return f.addedOAuthUser, nil
+}
+
+func (f *fakeSessionRepository) ConsumeOAuthState(ctx context.Context, stateID string, expiresAt time.Time) error {
+	if f.consumeOAuthStateErr != nil {
+		return f.consumeOAuthStateErr
+	}
+	if _, used := f.usedOAuthStates[stateID]; used {
+		return domain.ErrInvalidOAuthState
+	}
+	if f.usedOAuthStates == nil {
+		f.usedOAuthStates = map[string]time.Time{}
+	}
+	f.usedOAuthStates[stateID] = expiresAt
+	return nil
 }
 
 func (f *fakeSessionRepository) GetUserSessions(ctx context.Context, userID string) ([]domain.AuthSession, error) {
@@ -287,7 +312,7 @@ func TestLogin_Success(t *testing.T) {
 			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash, EmailVerified: true},
 		},
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	resp, err := uc.Login(context.Background(), "user@example.com", "correct-password")
 	if err != nil {
@@ -309,7 +334,7 @@ func TestLogin_WrongPasswordAndUnknownEmail_ProduceIdenticalError(t *testing.T) 
 			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash, EmailVerified: true},
 		},
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	_, wrongPasswordErr := uc.Login(context.Background(), "user@example.com", "wrong-password")
 	_, unknownEmailErr := uc.Login(context.Background(), "nobody@example.com", "whatever")
@@ -329,7 +354,7 @@ func TestLogin_WrongPasswordAndUnknownEmail_ProduceIdenticalError(t *testing.T) 
 // is opened (the email must be confirmed first), and the answer says so.
 func TestRegister_Success(t *testing.T) {
 	repo := &fakeSessionRepository{addUserSessionErr: errors.New("no session before verification")}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 	withRecordingMailer(uc)
 
 	resp, err := uc.Register(context.Background(), "new@example.com", "password123", "newuser")
@@ -355,7 +380,7 @@ func TestRegister_DuplicateEmail(t *testing.T) {
 			"existing@example.com": {ID: "user-1", Email: "existing@example.com", EmailVerified: true},
 		},
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 	withRecordingMailer(uc)
 
 	_, err := uc.Register(context.Background(), "existing@example.com", "password123", "someone")
@@ -379,7 +404,7 @@ func TestRefresh_Success(t *testing.T) {
 			"user-1": {ID: "user-1", Email: "user@example.com"},
 		},
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	resp, err := uc.Refresh(context.Background(), refreshToken, "session-1")
 	if err != nil {
@@ -397,7 +422,7 @@ func TestRefresh_Success(t *testing.T) {
 // ErrInvalidSession.
 func TestRefresh_UnknownSession(t *testing.T) {
 	repo := &fakeSessionRepository{}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	_, err := uc.Refresh(context.Background(), "any-token", "missing-session")
 	if !errors.Is(err, domain.ErrInvalidSession) {
@@ -417,7 +442,7 @@ func TestRefresh_WrongRefreshToken(t *testing.T) {
 			"session-1": liveSession("session-1", "user-1", hash),
 		},
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	_, err := uc.Refresh(context.Background(), "wrong-refresh-token", "session-1")
 	if !errors.Is(err, domain.ErrInvalidToken) {
@@ -436,7 +461,7 @@ func TestRefresh_UserMissing(t *testing.T) {
 		},
 		// usersByID intentionally left nil/empty: GetUserByID resolves to (nil, nil).
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	_, err := uc.Refresh(context.Background(), refreshToken, "session-1")
 	if !errors.Is(err, domain.ErrInvalidSession) {
@@ -448,7 +473,7 @@ func TestRefresh_UserMissing(t *testing.T) {
 // the `role` claim, read from the database each time (a promotion applies at the next refresh),
 // and that an empty or unknown stored role is issued as "user", never as a privilege.
 func TestAccessToken_CarriesRoleFromDatabase(t *testing.T) {
-	verifier, err := authjwt.NewVerifier(testJWTSecret)
+	verifier, err := authjwt.NewVerifierFromKeys(testSigner.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +496,7 @@ func TestAccessToken_CarriesRoleFromDatabase(t *testing.T) {
 		repo := &fakeSessionRepository{usersByEmail: map[string]*domain.User{
 			"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: hash, Role: stored, EmailVerified: true},
 		}}
-		resp, err := NewAuthQueryUseCase(repo, testJWTSecret).Login(context.Background(), "user@example.com", "correct-password")
+		resp, err := NewAuthQueryUseCase(repo, testSigner).Login(context.Background(), "user@example.com", "correct-password")
 		if err != nil {
 			t.Fatalf("login (role %q): %v", stored, err)
 		}
@@ -489,7 +514,7 @@ func TestAccessToken_CarriesRoleFromDatabase(t *testing.T) {
 			"user-1": {ID: "user-1", Email: "user@example.com", Role: domain.RoleAdmin},
 		},
 	}
-	resp, err := NewAuthQueryUseCase(repo, testJWTSecret).Refresh(context.Background(), refreshToken, "session-1")
+	resp, err := NewAuthQueryUseCase(repo, testSigner).Refresh(context.Background(), refreshToken, "session-1")
 	if err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
@@ -501,7 +526,7 @@ func TestAccessToken_CarriesRoleFromDatabase(t *testing.T) {
 // TestJWTRoundTrip_SameSecret proves a token generated by generateJWT can be verified by
 // VerifyToken against the same secret, and returns the exact user ID that was signed in.
 func TestJWTRoundTrip_SameSecret(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret)
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner)
 
 	token, err := uc.generateJWT(&domain.User{ID: "user-42", Email: "user42@example.com"})
 	if err != nil {
@@ -517,14 +542,11 @@ func TestJWTRoundTrip_SameSecret(t *testing.T) {
 	}
 }
 
-// TestJWTRoundTrip_DifferentSecret is the direct regression test for the removed hardcoded
-// "dev-secret" fallback: a token signed with one instance's secret must be rejected by an
-// instance configured with a different secret. Without a per-environment required
-// AUTH_JWT_SECRET, two differently-configured instances could otherwise forge each other's
-// tokens.
+// TestJWTRoundTrip_DifferentSecret proves a token signed with one instance's key is rejected by
+// an instance configured with another key: each environment's tokens are its own.
 func TestJWTRoundTrip_DifferentSecret(t *testing.T) {
-	issuer := NewAuthQueryUseCase(&fakeSessionRepository{}, "issuer-secret-long-enough-for-hs256-keys")
-	verifier := NewAuthQueryUseCase(&fakeSessionRepository{}, "verifier-secret-long-enough-for-hs256-key")
+	issuer := NewAuthQueryUseCase(&fakeSessionRepository{}, newTestSigner())
+	verifier := NewAuthQueryUseCase(&fakeSessionRepository{}, newTestSigner())
 
 	token, err := issuer.generateJWT(&domain.User{ID: "user-1", Email: "user@example.com"})
 	if err != nil {
@@ -540,7 +562,7 @@ func TestJWTRoundTrip_DifferentSecret(t *testing.T) {
 // input safely - an empty string, a non-JWT string, and a token signed with an unexpected
 // algorithm (alg confusion) must all be rejected, not panic.
 func TestVerifyToken_MalformedInputsRejectedWithoutPanic(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret)
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner)
 
 	cases := map[string]string{
 		"empty string":   "",
@@ -563,14 +585,14 @@ func TestVerifyToken_MalformedInputsRejectedWithoutPanic(t *testing.T) {
 }
 
 // TestVerifyToken_RejectsUnexpectedSigningAlgorithm proves a token signed with a different
-// algorithm than the one VerifyToken restricts to (HS256) is rejected, guarding against
+// algorithm than the one VerifyToken restricts to (EdDSA) is rejected, guarding against
 // alg-confusion style attacks.
 func TestVerifyToken_RejectsUnexpectedSigningAlgorithm(t *testing.T) {
-	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testJWTSecret)
+	uc := NewAuthQueryUseCase(&fakeSessionRepository{}, testSigner)
 
 	claims := jwt.MapClaims{"sub": "user-1"}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS384, claims)
-	signed, err := token.SignedString([]byte(testJWTSecret))
+	signed, err := token.SignedString([]byte("a-shared-secret-long-enough-for-hs384-keys-0123456789"))
 	if err != nil {
 		t.Fatalf("failed to sign token with HS384: %v", err)
 	}
@@ -614,7 +636,7 @@ func TestLogin_AddUserSessionFailure(t *testing.T) {
 		},
 		addUserSessionErr: errors.New("db unavailable"),
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	if _, err := uc.Login(context.Background(), "user@example.com", "correct-password"); err == nil {
 		t.Fatalf("expected the repository error to propagate")
@@ -625,7 +647,7 @@ func TestLogin_AddUserSessionFailure(t *testing.T) {
 // existing email is propagated rather than treated as "email available".
 func TestRegister_GetUserByEmailFailure(t *testing.T) {
 	repo := &fakeSessionRepository{getUserByEmailErr: errors.New("db unavailable")}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	if _, err := uc.Register(context.Background(), "new@example.com", "password123", "name"); !errors.Is(err, repo.getUserByEmailErr) {
 		t.Fatalf("expected the repository error to propagate, got %v", err)
@@ -638,7 +660,7 @@ func TestRegister_GetUserByEmailFailure(t *testing.T) {
 func TestRegister_AddUserFailure(t *testing.T) {
 	for _, repoErr := range []error{errors.New("db unavailable"), domain.ErrEmailAlreadyRegistered} {
 		repo := &fakeSessionRepository{addUserErr: repoErr}
-		uc := NewAuthQueryUseCase(repo, testJWTSecret)
+		uc := NewAuthQueryUseCase(repo, testSigner)
 		withRecordingMailer(uc)
 
 		if _, err := uc.Register(context.Background(), "new@example.com", "password123", "name"); !errors.Is(err, repoErr) {
@@ -665,7 +687,7 @@ func TestRegister_RejectsInvalidFields(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &fakeSessionRepository{getUserByEmailErr: errors.New("repository must not be reached")}
-			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			uc := NewAuthQueryUseCase(repo, testSigner)
 
 			_, err := uc.Register(context.Background(), tc.email, tc.password, tc.username)
 			var invalid *domain.ValidationError
@@ -684,7 +706,7 @@ func TestRegister_RejectsInvalidFields(t *testing.T) {
 // so "  New@Example.COM" collides with an existing "new@example.com".
 func TestRegister_NormalisesEmailAndUsername(t *testing.T) {
 	repo := &fakeSessionRepository{}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 	withRecordingMailer(uc)
 
 	if _, err := uc.Register(context.Background(), "  New@Example.COM ", "password123", "  Speedy  "); err != nil {
@@ -697,7 +719,7 @@ func TestRegister_NormalisesEmailAndUsername(t *testing.T) {
 	repo = &fakeSessionRepository{usersByEmail: map[string]*domain.User{
 		"new@example.com": {ID: "existing", Email: "new@example.com", EmailVerified: true},
 	}}
-	uc = NewAuthQueryUseCase(repo, testJWTSecret)
+	uc = NewAuthQueryUseCase(repo, testSigner)
 	withRecordingMailer(uc)
 	if _, err := uc.Register(context.Background(), "  New@Example.COM ", "password123", "Speedy"); !errors.Is(err, domain.ErrEmailAlreadyRegistered) {
 		t.Fatalf("differently-cased duplicate: err = %v, want ErrEmailAlreadyRegistered", err)
@@ -710,7 +732,7 @@ func TestLogin_NormalisesEmail(t *testing.T) {
 	repo := &fakeSessionRepository{usersByEmail: map[string]*domain.User{
 		"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: mustHash(t, "correct-password"), EmailVerified: true},
 	}}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	if _, err := uc.Login(context.Background(), " User@Example.COM ", "correct-password"); err != nil {
 		t.Fatalf("Login with a differently-cased email: %v", err)
@@ -728,7 +750,7 @@ func TestRefresh_RefreshTokenFailure(t *testing.T) {
 		},
 		refreshTokenErr: errors.New("db unavailable"),
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	if _, err := uc.Refresh(context.Background(), refreshToken, "session-1"); err == nil {
 		t.Fatalf("expected the repository error to propagate")
@@ -746,7 +768,7 @@ func TestRefresh_GetUserByIDFailure(t *testing.T) {
 		},
 		getUserByIDErr: errors.New("db unavailable"),
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	if _, err := uc.Refresh(context.Background(), refreshToken, "session-1"); err == nil {
 		t.Fatalf("expected the repository error to propagate")
@@ -763,7 +785,7 @@ func TestLogin_OAuthOnlyAccountRefusesPassword(t *testing.T) {
 		},
 		addUserSessionErr: errors.New("a session must not be opened"),
 	}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	for _, password := range []string{"", "any-password"} {
 		resp, err := uc.Login(context.Background(), "oauth@example.com", password)
@@ -801,7 +823,7 @@ func sessionFixture(t *testing.T, refreshToken string, created time.Time) *fakeS
 func TestRefresh_KeepsAbsoluteExpiry(t *testing.T) {
 	created := time.Now().Add(-80 * 24 * time.Hour)
 	repo := sessionFixture(t, "token-a", created)
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	resp, err := uc.Refresh(context.Background(), "token-a", "session-1")
 	if err != nil {
@@ -827,7 +849,7 @@ func TestRefresh_ExpiredSessionIsRejectedAndDeleted(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			repo := sessionFixture(t, "token-a", created)
 			adjust(repo.sessionsByID["session-1"])
-			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			uc := NewAuthQueryUseCase(repo, testSigner)
 			uc.now = fixedClock(created.Add(domain.SessionLifetime + time.Minute))
 
 			_, err := uc.Refresh(context.Background(), "token-a", "session-1")
@@ -850,7 +872,7 @@ func TestRefresh_ExpiredSessionDeleteFailureStillRejects(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	repo := sessionFixture(t, "token-a", created)
 	repo.deleteErr = errors.New("db unavailable")
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 	uc.now = fixedClock(created.Add(domain.SessionLifetime))
 
 	_, err := uc.Refresh(context.Background(), "token-a", "session-1")
@@ -864,7 +886,7 @@ func TestRefresh_ExpiredSessionDeleteFailureStillRejects(t *testing.T) {
 // and the legitimate holder's new token stops working too.
 func TestRefresh_RotatedTokenReuseRevokesSession(t *testing.T) {
 	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	first, err := uc.Refresh(context.Background(), "token-a", "session-1")
 	if err != nil {
@@ -887,7 +909,7 @@ func TestRefresh_RotatedTokenReuseRevokesSession(t *testing.T) {
 func TestRefresh_ConcurrentRotationIsReuse(t *testing.T) {
 	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
 	repo.rotatedTokens = map[string]map[string]bool{"session-1": {"token-a": true}}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	if _, err := uc.Refresh(context.Background(), "token-a", "session-1"); !errors.Is(err, domain.ErrRefreshTokenReused) {
 		t.Fatalf("expected ErrRefreshTokenReused, got %v", err)
@@ -901,7 +923,7 @@ func TestRefresh_ConcurrentRotationIsReuse(t *testing.T) {
 // a plain ErrInvalidToken: it leaves the session alone, so guessing cannot log a user out.
 func TestRefresh_UnknownTokenDoesNotRevoke(t *testing.T) {
 	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	if _, err := uc.Refresh(context.Background(), "never-issued", "session-1"); !errors.Is(err, domain.ErrInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken, got %v", err)
@@ -916,7 +938,7 @@ func TestRefresh_UnknownTokenDoesNotRevoke(t *testing.T) {
 func TestRefresh_RotatedLookupFailure(t *testing.T) {
 	repo := sessionFixture(t, "token-a", time.Now().Add(-time.Hour))
 	repo.isRotatedErr = errors.New("db unavailable")
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	_, err := uc.Refresh(context.Background(), "other-token", "session-1")
 	if !errors.Is(err, repo.isRotatedErr) {
@@ -962,7 +984,7 @@ func TestLogout(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := sessionFixture(t, "token-a", created)
-			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			uc := NewAuthQueryUseCase(repo, testSigner)
 			if tc.setup != nil {
 				tc.setup(repo, uc)
 			}
@@ -1004,7 +1026,7 @@ func TestLogin_EveryRefusalComparesOneHash(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			uc := NewAuthQueryUseCase(repo, testSigner)
 			var compared [][]byte
 			uc.comparePassword = func(hash []byte, password []byte) error {
 				compared = append(compared, hash)
@@ -1060,7 +1082,7 @@ func TestLogin_UnknownEmailTakesAsLongAsWrongPassword(t *testing.T) {
 	repo := &fakeSessionRepository{usersByEmail: map[string]*domain.User{
 		"user@example.com": {ID: "user-1", Email: "user@example.com", PasswordHash: realHash, EmailVerified: true},
 	}}
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 	dummyPasswordHash() // computed outside the measurement
 
 	fastest := func(email string) time.Duration {
@@ -1092,7 +1114,7 @@ func TestLogin_OAuthOnlyAccountRefusedExplicitly(t *testing.T) {
 				usersByEmail:      map[string]*domain.User{"oauth@example.com": user},
 				addUserSessionErr: errors.New("a session must not be opened"),
 			}
-			uc := NewAuthQueryUseCase(repo, testJWTSecret)
+			uc := NewAuthQueryUseCase(repo, testSigner)
 			var compared [][]byte
 			uc.comparePassword = func(hash []byte, _ []byte) error {
 				compared = append(compared, hash)
@@ -1119,7 +1141,7 @@ func TestAccessToken_CarriesNoPersonalData(t *testing.T) {
 		"user@example.com": {ID: "user-1", Email: "user@example.com", DisplayName: "Max", PasswordHash: hash, EmailVerified: true},
 	}
 	repo.usersByID["user-1"].DisplayName = "Max"
-	uc := NewAuthQueryUseCase(repo, testJWTSecret)
+	uc := NewAuthQueryUseCase(repo, testSigner)
 
 	login, err := uc.Login(context.Background(), "user@example.com", "correct-password")
 	if err != nil {
@@ -1139,8 +1161,8 @@ func TestAccessToken_CarriesNoPersonalData(t *testing.T) {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
-		if strings.Join(keys, ",") != "exp,iat,role,sub" {
-			t.Fatalf("%s token claims = %v, want exactly exp,iat,role,sub", name, keys)
+		if strings.Join(keys, ",") != "aud,exp,iat,iss,role,sub" {
+			t.Fatalf("%s token claims = %v, want exactly aud,exp,iat,iss,role,sub", name, keys)
 		}
 		for _, value := range claims {
 			if s, ok := value.(string); ok && (strings.Contains(s, "@") || s == "Max") {

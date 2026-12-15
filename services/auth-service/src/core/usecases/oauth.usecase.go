@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"overdrive/services/auth-service/src/core/domain"
 	"overdrive/services/auth-service/src/core/ports"
@@ -24,7 +25,10 @@ import (
 )
 
 const (
-	oauthStateType     = "oauth_state"
+	// oauthStateType is the `typ` header of an OAuth state, so it can't pass for another token.
+	oauthStateType = "oauth-state+jwt"
+	// oauthStatePurpose names the key derived from the access-token key to sign the states.
+	oauthStatePurpose  = "oauth-state"
 	oauthStateLifetime = 10 * time.Minute
 	maxDisplayNameLen  = 50 // User.displayName is VarChar(50)
 )
@@ -39,24 +43,26 @@ func (u *AuthQueryUseCase) ListOAuthProviders() []domain.OAuthProviderInfo {
 }
 
 // OAuthAuthorize starts a flow: it returns the provider consent URL, a signed state bound to
-// this provider, and the PKCE verifier the client must send back with the code.
+// this provider and to this flow's PKCE verifier, and that verifier, which the client must send
+// back with the code. The state is accepted once (see resolveOAuthIdentity).
 func (u *AuthQueryUseCase) OAuthAuthorize(providerID string) (*domain.OAuthAuthorization, error) {
 	provider, err := u.oauthProvider(providerID)
 	if err != nil {
 		return nil, err
 	}
 
-	state, err := u.generateOAuthState(provider.ID())
+	verifier, err := randomURLSafe(32)
 	if err != nil {
 		return nil, err
 	}
-	verifier, err := randomURLSafe(32)
+	challenge := pkceChallenge(verifier)
+	state, err := u.generateOAuthState(provider.ID(), challenge)
 	if err != nil {
 		return nil, err
 	}
 
 	return &domain.OAuthAuthorization{
-		URL:          provider.AuthCodeURL(state, pkceChallenge(verifier)),
+		URL:          provider.AuthCodeURL(state, challenge),
 		State:        state,
 		CodeVerifier: verifier,
 	}, nil
@@ -108,17 +114,28 @@ func (u *AuthQueryUseCase) OAuthRegister(ctx context.Context, providerID string,
 	return u.startSession(ctx, user)
 }
 
-// resolveOAuthIdentity validates the callback and exchanges its code with the provider.
+// resolveOAuthIdentity validates the callback and exchanges its code with the provider. The
+// state must be one this service issued for this provider, still valid, issued with the PKCE
+// verifier sent alongside it (so a state can't be paired with another flow's code and verifier),
+// and never used before: it is consumed before the code is exchanged, so even a failed exchange
+// burns it and the client starts a new flow.
 func (u *AuthQueryUseCase) resolveOAuthIdentity(ctx context.Context, providerID string, callback domain.OAuthCallback) (*domain.OAuthIdentity, error) {
 	provider, err := u.oauthProvider(providerID)
 	if err != nil {
 		return nil, err
 	}
-	if err := u.verifyOAuthState(callback.State, provider.ID()); err != nil {
+	state, err := u.verifyOAuthState(callback.State, provider.ID())
+	if err != nil {
 		return nil, err
 	}
 	if callback.Code == "" || callback.CodeVerifier == "" {
 		return nil, domain.ErrOAuthExchangeFailed
+	}
+	if subtle.ConstantTimeCompare([]byte(pkceChallenge(callback.CodeVerifier)), []byte(state.challenge)) != 1 {
+		return nil, domain.ErrInvalidOAuthState
+	}
+	if err := u.repository.ConsumeOAuthState(ctx, state.id, state.expiresAt); err != nil {
+		return nil, err
 	}
 
 	identity, err := provider.ExchangeCode(ctx, callback.Code, callback.CodeVerifier)
@@ -141,40 +158,57 @@ func (u *AuthQueryUseCase) oauthProvider(providerID string) (ports.OAuthProvider
 	return provider, nil
 }
 
-// generateOAuthState returns a short-lived JWT bound to providerID. It is stateless (no DB
-// row): the signature proves this service issued it, "typ" keeps it from being confused with
-// an access token (which VerifyToken also rejects as it has no "sub").
-func (u *AuthQueryUseCase) generateOAuthState(providerID string) (string, error) {
-	nonce, err := randomURLSafe(16)
+// generateOAuthState returns a short-lived JWT naming the flow (`jti`, recorded when the state
+// is used), its provider and its PKCE challenge. It is signed with HS256 and oauthStateKey, a key
+// of its own: never the access-token key, whose tokens are EdDSA, so neither kind of token can
+// be presented as the other.
+func (u *AuthQueryUseCase) generateOAuthState(providerID string, challenge string) (string, error) {
+	id, err := randomURLSafe(16)
 	if err != nil {
 		return "", err
 	}
-	now := time.Now()
-	claims := jwt.MapClaims{
-		"typ":   oauthStateType,
-		"prv":   providerID,
-		"nonce": nonce,
-		"iat":   now.Unix(),
-		"exp":   now.Add(oauthStateLifetime).Unix(),
-	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(u.jwtSecret))
+	now := u.now()
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"jti":  id,
+		"prv":  providerID,
+		"pkce": challenge,
+		"iat":  now.Unix(),
+		"exp":  now.Add(oauthStateLifetime).Unix(),
+	})
+	token.Header["typ"] = oauthStateType
+	return token.SignedString(u.oauthStateKey)
 }
 
-func (u *AuthQueryUseCase) verifyOAuthState(state string, providerID string) error {
+// oauthState is what a verified state says about its flow.
+type oauthState struct {
+	id        string
+	challenge string
+	expiresAt time.Time
+}
+
+// verifyOAuthState checks a state's signature, type, expiry and provider, and returns its flow.
+// Whether it was already used is checked afterwards, by consuming it.
+func (u *AuthQueryUseCase) verifyOAuthState(state string, providerID string) (oauthState, error) {
 	if state == "" {
-		return domain.ErrInvalidOAuthState
+		return oauthState{}, domain.ErrInvalidOAuthState
 	}
-	token, err := jwt.Parse(state, func(token *jwt.Token) (any, error) {
-		return []byte(u.jwtSecret), nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+	claims := jwt.MapClaims{}
+	_, err := jwt.ParseWithClaims(state, claims, func(token *jwt.Token) (any, error) {
+		if token.Header["typ"] != oauthStateType {
+			return nil, domain.ErrInvalidOAuthState
+		}
+		return u.oauthStateKey, nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired(), jwt.WithTimeFunc(u.now))
 	if err != nil {
-		return domain.ErrInvalidOAuthState
+		return oauthState{}, domain.ErrInvalidOAuthState
 	}
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok || claims["typ"] != oauthStateType || claims["prv"] != providerID {
-		return domain.ErrInvalidOAuthState
+	id, _ := claims["jti"].(string)
+	challenge, _ := claims["pkce"].(string)
+	expiresAt, _ := claims.GetExpirationTime()
+	if claims["prv"] != providerID || id == "" || challenge == "" || expiresAt == nil {
+		return oauthState{}, domain.ErrInvalidOAuthState
 	}
-	return nil
+	return oauthState{id: id, challenge: challenge, expiresAt: expiresAt.Time}, nil
 }
 
 func oauthDisplayName(requested string, identity *domain.OAuthIdentity) string {

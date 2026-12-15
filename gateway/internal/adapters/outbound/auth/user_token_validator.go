@@ -11,6 +11,7 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 
 	"overdrive/gateway/internal/core/domain"
 	"overdrive/shared/authjwt"
@@ -24,11 +25,11 @@ type UserTokenValidator struct {
 	verifier *authjwt.Verifier
 }
 
-// NewUserTokenValidator builds a validator for the shared AUTH_JWT_SECRET.
-func NewUserTokenValidator(secret string) (UserTokenValidator, error) {
-	verifier, err := authjwt.NewVerifier(secret)
+// NewUserTokenValidator builds a validator for auth-service's public key(s), AUTH_JWT_PUBLIC_KEY.
+func NewUserTokenValidator(publicKeys string) (UserTokenValidator, error) {
+	verifier, err := authjwt.NewVerifier(publicKeys)
 	if err != nil {
-		return UserTokenValidator{}, err
+		return UserTokenValidator{}, fmt.Errorf("AUTH_JWT_PUBLIC_KEY: %w", err)
 	}
 	return UserTokenValidator{verifier: verifier}, nil
 }

@@ -12,12 +12,15 @@ package oauthadapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"overdrive/services/auth-service/src/core/domain"
+	"overdrive/services/auth-service/src/core/ports"
 )
 
 // newTestGoogle points a Google provider at a fake token + userinfo server.
@@ -111,16 +114,40 @@ func TestGoogleProvider_AuthCodeURL(t *testing.T) {
 	}
 }
 
+// TestLoadProviders_OnlyEnablesConfiguredProviders proves Google is enabled with its three
+// variables set, and disabled otherwise with a log line that says why: none set, or the name of
+// each one missing (a blank value counts as missing), so a half-done configuration is visible.
 func TestLoadProviders_OnlyEnablesConfiguredProviders(t *testing.T) {
-	if got := LoadProviders(func(string) string { return "" }); len(got) != 0 {
-		t.Fatalf("expected no providers, got %d", len(got))
-	}
-
-	env := map[string]string{
+	full := map[string]string{
 		"GOOGLE_OAUTH_CLIENT_ID": "cid", "GOOGLE_OAUTH_CLIENT_SECRET": "s", "GOOGLE_OAUTH_REDIRECT_URL": "https://app.test/cb",
 	}
-	got := LoadProviders(func(key string) string { return env[key] })
-	if len(got) != 1 || got[0].ID() != "google" {
-		t.Fatalf("expected google to be enabled, got %+v", got)
+	load := func(env map[string]string) ([]ports.OAuthProvider, string) {
+		var logged []string
+		got := LoadProviders(func(key string) string { return env[key] }, func(format string, args ...any) {
+			logged = append(logged, fmt.Sprintf(format, args...))
+		})
+		return got, strings.Join(logged, "\n")
+	}
+
+	got, logged := load(full)
+	if len(got) != 1 || got[0].ID() != "google" || logged != "oauth provider enabled: google" {
+		t.Fatalf("expected google to be enabled, got %+v, log %q", got, logged)
+	}
+
+	got, logged = load(nil)
+	if len(got) != 0 || !strings.Contains(logged, "disabled: google (GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REDIRECT_URL not set)") {
+		t.Fatalf("nothing set: got %d providers, log %q", len(got), logged)
+	}
+
+	for missing := range full {
+		env := map[string]string{}
+		for name, value := range full {
+			env[name] = value
+		}
+		env[missing] = "  "
+		got, logged := load(env)
+		if len(got) != 0 || logged != "oauth provider disabled: google is missing "+missing {
+			t.Fatalf("%s blank: got %d providers, log %q", missing, len(got), logged)
+		}
 	}
 }
