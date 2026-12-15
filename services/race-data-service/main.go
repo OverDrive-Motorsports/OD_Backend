@@ -73,10 +73,7 @@ func run() error {
 	if championshipURL == "" {
 		championshipURL = "http://localhost:3003"
 	}
-	queryRepository := prismaadapter.NewQueryRepository(client)
 	championshipClient := championshipclient.New(championshipURL, 5*time.Second)
-	sessionUsecase := usecases.NewSessionQueryUseCase(queryRepository, championshipClient)
-	sessionController := httpadapter.NewSessionController(sessionUsecase)
 
 	// The race control long poll works across instances: batches go through the
 	// RaceControlNotification table, polled by every instance (shared_race_control_broadcaster.go).
@@ -101,9 +98,9 @@ func run() error {
 	telemetryUsecase := usecases.NewTelemetryUseCase(telemetryRepository, championshipClient)
 	telemetryController := httpadapter.NewTelemetryController(telemetryUsecase)
 
-	raceStreamRepository := prismaadapter.NewRaceStreamRepository(client)
-	raceReplayStreamUsecase := usecases.NewRaceReplayStreamUseCase(raceStreamRepository, replayCache, championshipClient, limits.replayMaxConcurrent, limits.replayCacheMaxConcurrent)
-	raceReplayStreamController := httpadapter.NewRaceReplayStreamController(raceReplayStreamUsecase)
+	raceReplayRepository := prismaadapter.NewRaceReplayRepository(client)
+	raceReplayUsecase := usecases.NewRaceReplayUseCase(raceReplayRepository, replayCache, championshipClient, limits.replayMaxConcurrent, limits.replayCacheMaxConcurrent)
+	raceReplayController := httpadapter.NewRaceReplayController(raceReplayUsecase)
 
 	replayCatalogRepository := prismaadapter.NewReplayCatalogRepository(client)
 	replayCatalogUsecase := usecases.NewReplayCatalogUseCase(championshipClient, replayCatalogRepository)
@@ -112,10 +109,9 @@ func run() error {
 	server := bootstrap.NewServer(":"+cfg.HTTPPort, httpadapter.NewRouter(
 		healthController,
 		ingestionController,
-		sessionController,
 		raceLiveController,
 		telemetryController,
-		raceReplayStreamController,
+		raceReplayController,
 		replayCatalogController,
 		internalToken,
 	), bootstrap.DefaultServerLimits())

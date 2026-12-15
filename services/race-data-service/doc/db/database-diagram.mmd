@@ -126,15 +126,6 @@ erDiagram
         datetime createdAt
     }
 
-    RACE_HIGHLIGHT {
-        string id PK
-        string sessionId
-        int timestampMs
-        string type
-        string summary
-        json metadata
-    }
-
     OVERTAKE_EVENT {
         bigint id PK
         string sessionId
@@ -157,19 +148,9 @@ erDiagram
         datetime createdAt
     }
 
-    SESSION_DRIVER_BROADCAST {
-        string id PK
-        string sessionId
-        string driverId
-        string broadcastUrl
-        datetime createdAt
-        datetime updatedAt
-    }
-
     RACE_ARCHIVE {
         string id PK
         string sessionId
-        string mode
         datetime generatedAt
         int sourceMeetingKey
         int sourceSessionKey

@@ -65,7 +65,7 @@ func (r *TelemetryRepository) GetEngine(ctx context.Context, sessionID string, d
 			Gear:            gear,
 			ThrottlePercent: throttle,
 			BrakePercent:    brake,
-			DrsActive:       drsState >= 10,
+			DrsActive:       domain.DRSOpen(drsState),
 			Timestamp:       time.Time(row.DateUtc),
 		})
 	}

@@ -11,12 +11,18 @@ package prismaadapter
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"time"
 
 	db "overdrive/services/race-data-service/resources/db"
 	"overdrive/services/race-data-service/src/core/domain"
 )
+
+// isNotFoundErr reports whether err is (or wraps) the Prisma "no record" error of FindUnique.
+func isNotFoundErr(err error) bool {
+	return errors.Is(err, db.ErrNotFound)
+}
 
 type RaceLiveRepository struct {
 	client *db.PrismaClient
@@ -319,7 +325,7 @@ func (r *RaceLiveRepository) lapsCompletedLookup(ctx context.Context, sessionID 
 }
 
 // lapTimeWindow resolves the [start, end) UTC time window covered by a given lap,
-// mirroring the logic used by GetDriverLapLocation in query.repository.go.
+// from the lap start to start + lap duration, or to the next lap start when the duration is unknown.
 func lapTimeWindow(ctx context.Context, client *db.PrismaClient, sessionID string, driverNumber int, lapNumber int) (time.Time, time.Time, bool, error) {
 	lap, err := client.RaceLap.FindUnique(
 		db.RaceLap.SessionIDDriverNumberLapNumber(

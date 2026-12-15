@@ -4,19 +4,28 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 #
-# Requires Compose 2.24+ (`!reset`). auth, championship and race-data need
-# their generated Prisma client: run
-#   go run github.com/steebchen/prisma-client-go generate --schema resources/schema.prisma
-# in the service directory once after a clone or a schema change.
+# Requires Compose 2.24+ (`!reset`). The four Prisma services generate their
+# client at each start, so a fresh clone needs no manual step.
+#
+# Every container runs as the host user (HOST_UID/HOST_GID, default 1000:1000; set them in
+# the root .env when `id -u` / `id -g` differ) with its Go caches under /tmp, so
+# nothing it writes into the mounted repository (generated Prisma clients,
+# go.work.sum) is owned by root.
 #
 # Each command builds then execs the binary so it is PID 1 and receives SIGTERM
-# (go run does not forward it). -buildvcs=false: the mounted repo belongs to the
-# host user, git refuses it as root.
+# (go run does not forward it). -buildvcs=false: git can refuse a repository
+# owned by another user.
 
 x-dev: &dev
   image: golang:1.27
   build: !reset null
   working_dir: /app
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  environment:
+    GOCACHE: /tmp/go-build
+    HOME: /tmp
+    GOPATH: /tmp/go
+    GOMODCACHE: /tmp/go/pkg/mod
   volumes:
     - .:/app
 
@@ -26,23 +35,14 @@ x-dev-healthcheck: &dev-healthcheck
 services:
   auth-service:
     <<: *dev
-    environment:
-      GOCACHE: /tmp/go-build
     command:
       - sh
       - -c
-      - go build -buildvcs=false -o /tmp/auth-service ./services/auth-service && exec /tmp/auth-service
+      - cd services/auth-service && go run github.com/steebchen/prisma-client-go generate --schema resources/schema.prisma && cd /app && go build -buildvcs=false -o /tmp/auth-service ./services/auth-service && exec /tmp/auth-service
     healthcheck: *dev-healthcheck
 
   user-data-service:
     <<: *dev
-    environment:
-      GOCACHE: /tmp/go-build
-      HOME: /tmp
-      GOPATH: /tmp/go
-      GOMODCACHE: /tmp/go/pkg/mod
-    # Generates its Prisma client at start: as the host user, so the files are not root-owned.
-    user: "${UID:-1000}:${GID:-1000}"
     command:
       - sh
       - -c
@@ -51,28 +51,22 @@ services:
 
   championship-service:
     <<: *dev
-    environment:
-      GOCACHE: /tmp/go-build
     command:
       - sh
       - -c
-      - go build -buildvcs=false -o /tmp/championship-service ./services/championship-service && exec /tmp/championship-service
+      - cd services/championship-service && go run github.com/steebchen/prisma-client-go generate --schema resources/schema.prisma && cd /app && go build -buildvcs=false -o /tmp/championship-service ./services/championship-service && exec /tmp/championship-service
     healthcheck: *dev-healthcheck
 
   race-data-service:
     <<: *dev
-    environment:
-      GOCACHE: /tmp/go-build
     command:
       - sh
       - -c
-      - go build -buildvcs=false -o /tmp/race-data-service ./services/race-data-service && exec /tmp/race-data-service
+      - cd services/race-data-service && go run github.com/steebchen/prisma-client-go generate --schema resources/schema.prisma && cd /app && go build -buildvcs=false -o /tmp/race-data-service ./services/race-data-service && exec /tmp/race-data-service
     healthcheck: *dev-healthcheck
 
   ingestion-service:
     <<: *dev
-    environment:
-      GOCACHE: /tmp/go-build
     command:
       - sh
       - -c
@@ -81,8 +75,6 @@ services:
 
   gateway:
     <<: *dev
-    environment:
-      GOCACHE: /tmp/go-build
     command:
       - sh
       - -c

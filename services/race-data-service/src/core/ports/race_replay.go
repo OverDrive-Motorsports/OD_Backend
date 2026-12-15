@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_stream.go - Package ports source file for services/race-data-service/src/core/ports.
+## race_replay.go - Package ports source file for services/race-data-service/src/core/ports.
 ##
 */
 
@@ -17,13 +17,13 @@ import (
 	"overdrive/services/race-data-service/src/core/domain"
 )
 
-// RaceStreamRepository reads session-scoped historical samples, oldest first, used to build
+// RaceReplayRepository reads session-scoped historical samples, oldest first, used to build
 // the GET /sessions/{sessionId}/race/replay dump one driver at a time, so memory stays bounded
 // by one driver's samples whatever the session size.
 //
 // Track-wide datasets (race control, weather) take no driver. Every method keeps only the
 // samples inside window (an empty window keeps everything).
-type RaceStreamRepository interface {
+type RaceReplayRepository interface {
 	// ListReplayDriverNumbers returns every driver number with at least one driver-scoped sample
 	// (telemetry, position, radio, pit stop, stint or lap) in the session.
 	ListReplayDriverNumbers(ctx context.Context, sessionID string) ([]int, error)

@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_replay_stream.controller.go - Package httpadapter source file for services/race-data-service/src/adapters/http.
+## race_replay.controller.go - Package httpadapter source file for services/race-data-service/src/adapters/http.
 ##
 */
 
@@ -27,13 +27,13 @@ const replayBufferBytes = 64 << 10
 // replayRetryAfterSeconds is the Retry-After sent when the concurrent replay cap is reached.
 const replayRetryAfterSeconds = 10
 
-type RaceReplayStreamController struct {
+type RaceReplayController struct {
 	usecase ports.RaceReplayUseCase
 }
 
-// NewRaceReplayStreamController builds and returns a race replay controller with its required dependencies.
-func NewRaceReplayStreamController(usecase ports.RaceReplayUseCase) *RaceReplayStreamController {
-	return &RaceReplayStreamController{usecase: usecase}
+// NewRaceReplayController builds and returns a race replay controller with its required dependencies.
+func NewRaceReplayController(usecase ports.RaceReplayUseCase) *RaceReplayController {
+	return &RaceReplayController{usecase: usecase}
 }
 
 // GetReplay implements GET /sessions/{sessionId}/race/replay: a plain JSON bulk dump of every
@@ -44,7 +44,7 @@ func NewRaceReplayStreamController(usecase ports.RaceReplayUseCase) *RaceReplayS
 //
 // The status is sent with the first part: an error before it gets a normal error response, an
 // error after it aborts the connection so a truncated dump never looks complete.
-func (c *RaceReplayStreamController) GetReplay(w http.ResponseWriter, r *http.Request) {
+func (c *RaceReplayController) GetReplay(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("sessionId")
 	driverNumber, ok := parseOptionalPositiveInt(w, r, "driverNumber")
 	if !ok {

@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_stream.entity.go - Package domain source file for services/race-data-service/src/core/domain.
+## race_replay.entity.go - Package domain source file for services/race-data-service/src/core/domain.
 ##
 */
 
@@ -56,9 +56,9 @@ type RaceReplayTelemetrySample struct {
 // RaceLapEntry) with an added DriverNumber, since the repository/usecase
 // group laps for every driver in one call and need it to build the response's
 // per-driver `lap` map. There is no timestamp field in the payload itself
-// (matching the snapshot row shape exactly) — the moment each lap completed
+// (matching the snapshot row shape exactly) - the moment each lap completed
 // is carried alongside it by the repository/usecase, not inside the JSON
-// body. See race_stream.repository.go's ListLapFrames for how that moment
+// body. See race_replay.repository.go's ListLapFrames for how that moment
 // (lap completion, not lap start) is derived.
 type RaceReplayLapEvent struct {
 	DriverNumber int      `json:"driverNumber"`
@@ -84,7 +84,7 @@ type RaceReplayLapSample struct {
 
 // RaceReplayPositionSample is the `position` bulk dump's per-sample shape:
 // RacePosition with driverNumber dropped. Gap fields are intentionally left
-// empty here, same as before — recomputing gaps per historical sample would
+// empty here, same as before - recomputing gaps per historical sample would
 // require an extra interval lookup per row, which isn't worth it for a bulk
 // dump. Use GET /sessions/{sessionId}/race/position for gap-enriched data.
 type RaceReplayPositionSample struct {

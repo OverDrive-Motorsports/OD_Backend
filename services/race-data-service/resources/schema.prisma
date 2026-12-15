@@ -16,11 +16,6 @@ generator db {
   provider = "go run github.com/steebchen/prisma-client-go"
 }
 
-enum ArchiveMode {
-  full
-  driver_focused
-}
-
 //-------------------------
 // Timing And Telemetry
 //-------------------------
@@ -189,19 +184,8 @@ model RaceWeatherSample {
 }
 
 //-------------------------
-// Highlights And Broadcast
+// Overtakes And Radio
 //-------------------------
-model RaceHighlight {
-  id          String   @id @default(uuid())
-  sessionId   String
-  timestampMs Int
-  type        String   @db.VarChar(50)
-  summary     String
-  metadata    Json
-
-  @@index([sessionId])
-}
-
 model OvertakeEvent {
   id                     BigInt    @id @default(autoincrement())
   sessionId              String
@@ -229,27 +213,13 @@ model TeamRadioMessage {
   @@index([sessionId, driverNumber, dateUtc])
 }
 
-model SessionDriverBroadcast {
-  id           String   @id @default(uuid())
-  sessionId    String
-  driverId     String
-  broadcastUrl String   @db.VarChar(255)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  @@unique([sessionId, driverId])
-  @@index([sessionId])
-  @@index([driverId])
-}
-
 //-------------------------
 // Archived Datasets
 //-------------------------
 model RaceArchive {
-  id                 String      @id @default(uuid())
+  id                 String   @id @default(uuid())
   sessionId          String
-  mode               ArchiveMode @default(full)
-  generatedAt        DateTime    @default(now())
+  generatedAt        DateTime @default(now())
   sourceMeetingKey   Int?
   sourceSessionKey   Int?
   sourceDriverNumber Int?

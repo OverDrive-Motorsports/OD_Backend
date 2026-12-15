@@ -182,22 +182,6 @@ func (c *CatalogController) GetSessionDataset(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, payload)
 }
 
-// GetSessionRaceStandings returns the requested session race standings payload for the supplied identifiers.
-// Deprecated: superseded by GetSessionStandings (GET /sessions/{sessionId}/standings), kept for
-// backward compatibility with existing internal consumers of /standings/race.
-func (c *CatalogController) GetSessionRaceStandings(w http.ResponseWriter, r *http.Request) {
-	payload, err := c.usecase.GetSessionDataset(r.Context(), r.PathValue("sessionId"), "session_result")
-	if err != nil {
-		apierror.Write(w, r.URL.Path, classifyDatasetErr(err))
-		return
-	}
-	if payload.SessionID == "" {
-		apierror.Write(w, r.URL.Path, apierror.NotFound("SESSION", "session not found", nil))
-		return
-	}
-	writeJSON(w, http.StatusOK, payload)
-}
-
 // GetSessionStandings returns the generic session standings (race result), optionally
 // isolating a single driver via the "driverNumber" query parameter.
 func (c *CatalogController) GetSessionStandings(w http.ResponseWriter, r *http.Request) {

@@ -55,7 +55,6 @@ func AuthServiceUnreachable(message string, err error) *Error {
 | Constructor | Code | Status |
 |---|---|---|
 | `Validation(message, err)` | `VALIDATION_ERROR` | 400 |
-| `InvalidField(field, message, err)` | `INVALID_<FIELD>` | 400 |
 | `Unauthorized(message, err)` | `UNAUTHORIZED` | 401 |
 | `InvalidToken(message, err)` | `INVALID_TOKEN` | 401 |
 | `TokenExpired(message, err)` | `TOKEN_EXPIRED` | 401 |

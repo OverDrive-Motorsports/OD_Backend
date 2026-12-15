@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_replay_stream_controller_test.go - Package httpadapter source file for services/race-data-service/src/adapters/http.
+## race_replay_controller_test.go - Package httpadapter source file for services/race-data-service/src/adapters/http.
 ##
 */
 
@@ -79,10 +79,10 @@ func encodeLegacy(t *testing.T, replay domain.RaceReplay) string {
 	return buf.String()
 }
 
-// TestRaceReplayStreamController_GetReplay_SameBytesAsBefore proves the streamed object is
+// TestRaceReplayController_GetReplay_SameBytesAsBefore proves the streamed object is
 // byte-for-byte what encoding the whole RaceReplay struct produced, for a dump with several
 // drivers, missing datasets and track-wide arrays: the public contract is unchanged.
-func TestRaceReplayStreamController_GetReplay_SameBytesAsBefore(t *testing.T) {
+func TestRaceReplayController_GetReplay_SameBytesAsBefore(t *testing.T) {
 	telemetry11 := []domain.RaceReplayTelemetrySample{{Speed: 280, Timestamp: time.Date(2026, 3, 8, 15, 0, 1, 0, time.UTC)}}
 	telemetry63 := []domain.RaceReplayTelemetrySample{{Speed: 300}, {Speed: 310, DrsActive: true}}
 	radio63 := []domain.RaceReplayRadioSample{{AudioURL: "https://example.test/a.mp3?x=<y>&z"}}
@@ -96,7 +96,7 @@ func TestRaceReplayStreamController_GetReplay_SameBytesAsBefore(t *testing.T) {
 	}}
 	rec := httptest.NewRecorder()
 
-	NewRaceReplayStreamController(uc).GetReplay(rec, newReplayRequest("s1"))
+	NewRaceReplayController(uc).GetReplay(rec, newReplayRequest("s1"))
 
 	want := encodeLegacy(t, domain.RaceReplay{
 		Telemetry:   map[string][]domain.RaceReplayTelemetrySample{"11": telemetry11, "63": telemetry63},
@@ -125,11 +125,11 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	return b
 }
 
-// TestRaceReplayStreamController_GetReplay_NoPart proves a replay with no part at all still
+// TestRaceReplayController_GetReplay_NoPart proves a replay with no part at all still
 // writes every key (empty objects and arrays), as a 200.
-func TestRaceReplayStreamController_GetReplay_NoPart(t *testing.T) {
+func TestRaceReplayController_GetReplay_NoPart(t *testing.T) {
 	rec := httptest.NewRecorder()
-	NewRaceReplayStreamController(&fakeRaceReplayUseCase{sessionExists: true}).GetReplay(rec, newReplayRequest("s1"))
+	NewRaceReplayController(&fakeRaceReplayUseCase{sessionExists: true}).GetReplay(rec, newReplayRequest("s1"))
 
 	want := `{"telemetry":{},"position":{},"radio":{},"pitStop":{},"stint":{},"lap":{},"raceControl":[],"weather":[]}` + "\n"
 	if rec.Code != http.StatusOK || rec.Body.String() != want {
@@ -137,13 +137,13 @@ func TestRaceReplayStreamController_GetReplay_NoPart(t *testing.T) {
 	}
 }
 
-// TestRaceReplayStreamController_GetReplay_QueryParsed proves driverNumber, fromUtc and toUtc
+// TestRaceReplayController_GetReplay_QueryParsed proves driverNumber, fromUtc and toUtc
 // reach the usecase.
-func TestRaceReplayStreamController_GetReplay_QueryParsed(t *testing.T) {
+func TestRaceReplayController_GetReplay_QueryParsed(t *testing.T) {
 	uc := &fakeRaceReplayUseCase{sessionExists: true}
 	rec := httptest.NewRecorder()
 
-	NewRaceReplayStreamController(uc).GetReplay(rec, newReplayRequestWithQuery("s1", "?driverNumber=44&fromUtc=2026-03-08T15:00:00Z&toUtc=2026-03-08T15:10:00.5Z"))
+	NewRaceReplayController(uc).GetReplay(rec, newReplayRequestWithQuery("s1", "?driverNumber=44&fromUtc=2026-03-08T15:00:00Z&toUtc=2026-03-08T15:10:00.5Z"))
 
 	q := uc.gotQuery
 	if rec.Code != http.StatusOK || q.DriverNumber == nil || *q.DriverNumber != 44 {
@@ -157,78 +157,78 @@ func TestRaceReplayStreamController_GetReplay_QueryParsed(t *testing.T) {
 	}
 }
 
-// TestRaceReplayStreamController_GetReplay_InvalidQuery proves an invalid driverNumber, fromUtc
+// TestRaceReplayController_GetReplay_InvalidQuery proves an invalid driverNumber, fromUtc
 // or toUtc is a 400 before the usecase runs, and an inverted window reported by the usecase is
 // a 400 too.
-func TestRaceReplayStreamController_GetReplay_InvalidQuery(t *testing.T) {
+func TestRaceReplayController_GetReplay_InvalidQuery(t *testing.T) {
 	for _, query := range []string{"?driverNumber=abc", "?driverNumber=0", "?fromUtc=yesterday", "?toUtc=2026-03-08"} {
 		uc := &fakeRaceReplayUseCase{sessionExists: true}
 		rec := httptest.NewRecorder()
-		NewRaceReplayStreamController(uc).GetReplay(rec, newReplayRequestWithQuery("s1", query))
+		NewRaceReplayController(uc).GetReplay(rec, newReplayRequestWithQuery("s1", query))
 		if rec.Code != http.StatusBadRequest || uc.called {
 			t.Fatalf("%s: status = %d, usecase called=%v; want 400 before the usecase", query, rec.Code, uc.called)
 		}
 	}
 
 	rec := httptest.NewRecorder()
-	NewRaceReplayStreamController(&fakeRaceReplayUseCase{sessionExists: true, err: domain.ErrInvalidTimeWindow}).GetReplay(rec, newReplayRequest("s1"))
+	NewRaceReplayController(&fakeRaceReplayUseCase{sessionExists: true, err: domain.ErrInvalidTimeWindow}).GetReplay(rec, newReplayRequest("s1"))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("inverted window: status = %d, want 400", rec.Code)
 	}
 }
 
-// TestRaceReplayStreamController_GetReplay_UnknownSession proves an unknown session yields 404
+// TestRaceReplayController_GetReplay_UnknownSession proves an unknown session yields 404
 // before the replay is built.
-func TestRaceReplayStreamController_GetReplay_UnknownSession(t *testing.T) {
+func TestRaceReplayController_GetReplay_UnknownSession(t *testing.T) {
 	uc := &fakeRaceReplayUseCase{sessionExists: false}
 	rec := httptest.NewRecorder()
-	NewRaceReplayStreamController(uc).GetReplay(rec, newReplayRequest("missing"))
+	NewRaceReplayController(uc).GetReplay(rec, newReplayRequest("missing"))
 	if rec.Code != http.StatusNotFound || uc.called {
 		t.Fatalf("status = %d, called=%v; want 404 without building", rec.Code, uc.called)
 	}
 }
 
-// TestRaceReplayStreamController_GetReplay_UpstreamFailure proves a failure to reach
+// TestRaceReplayController_GetReplay_UpstreamFailure proves a failure to reach
 // championship-service while checking the session is a 502.
-func TestRaceReplayStreamController_GetReplay_UpstreamFailure(t *testing.T) {
+func TestRaceReplayController_GetReplay_UpstreamFailure(t *testing.T) {
 	rec := httptest.NewRecorder()
-	NewRaceReplayStreamController(&fakeRaceReplayUseCase{sessionExistsErr: errors.New("down")}).GetReplay(rec, newReplayRequest("s1"))
+	NewRaceReplayController(&fakeRaceReplayUseCase{sessionExistsErr: errors.New("down")}).GetReplay(rec, newReplayRequest("s1"))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
 }
 
-// TestRaceReplayStreamController_GetReplay_Busy proves the concurrent replay cap answers 503
+// TestRaceReplayController_GetReplay_Busy proves the concurrent replay cap answers 503
 // with a Retry-After header.
-func TestRaceReplayStreamController_GetReplay_Busy(t *testing.T) {
+func TestRaceReplayController_GetReplay_Busy(t *testing.T) {
 	rec := httptest.NewRecorder()
-	NewRaceReplayStreamController(&fakeRaceReplayUseCase{sessionExists: true, err: domain.ErrReplayBusy}).GetReplay(rec, newReplayRequest("s1"))
+	NewRaceReplayController(&fakeRaceReplayUseCase{sessionExists: true, err: domain.ErrReplayBusy}).GetReplay(rec, newReplayRequest("s1"))
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != strconv.Itoa(replayRetryAfterSeconds) {
 		t.Fatalf("status = %d Retry-After=%q, want 503 with Retry-After", rec.Code, rec.Header().Get("Retry-After"))
 	}
 }
 
-// TestRaceReplayStreamController_GetReplay_FailureBeforeFirstPart proves a usecase failure before
+// TestRaceReplayController_GetReplay_FailureBeforeFirstPart proves a usecase failure before
 // any part is a normal 500 error envelope.
-func TestRaceReplayStreamController_GetReplay_FailureBeforeFirstPart(t *testing.T) {
+func TestRaceReplayController_GetReplay_FailureBeforeFirstPart(t *testing.T) {
 	rec := httptest.NewRecorder()
-	NewRaceReplayStreamController(&fakeRaceReplayUseCase{sessionExists: true, err: errors.New("db down")}).GetReplay(rec, newReplayRequest("s1"))
+	NewRaceReplayController(&fakeRaceReplayUseCase{sessionExists: true, err: errors.New("db down")}).GetReplay(rec, newReplayRequest("s1"))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
 }
 
-// TestRaceReplayStreamController_GetReplay_FailureMidStreamAborts proves a failure after the
+// TestRaceReplayController_GetReplay_FailureMidStreamAborts proves a failure after the
 // response started aborts the connection: the client cannot read a complete body, so a truncated
 // dump never passes for a whole one.
-func TestRaceReplayStreamController_GetReplay_FailureMidStreamAborts(t *testing.T) {
+func TestRaceReplayController_GetReplay_FailureMidStreamAborts(t *testing.T) {
 	big := make([]domain.RaceReplayTelemetrySample, 5000)
 	uc := &fakeRaceReplayUseCase{
 		sessionExists: true,
 		parts:         []domain.ReplayPart{driverPart(t, "telemetry", 1, big)},
 		err:           errors.New("db down"),
 	}
-	controller := NewRaceReplayStreamController(uc)
+	controller := NewRaceReplayController(uc)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.SetPathValue("sessionId", "s1")
 		controller.GetReplay(w, r)

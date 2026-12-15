@@ -80,11 +80,6 @@ func Validation(message string, err error) *Error {
 	return New(CodeValidationError, StatusBadRequest, message, err)
 }
 
-// InvalidField reports an invalid named field (400), e.g. InvalidField("EMAIL", ...) -> INVALID_EMAIL.
-func InvalidField(field string, message string, err error) *Error {
-	return New(resourceCode(field, "INVALID", true), StatusBadRequest, message, err)
-}
-
 // Unauthorized reports a missing or invalid authentication (401).
 func Unauthorized(message string, err error) *Error {
 	return New(CodeUnauthorized, StatusUnauthorized, message, err)
@@ -107,7 +102,7 @@ func Forbidden(message string, err error) *Error {
 
 // NotFound reports a missing resource (404), e.g. NotFound("RACE", ...) -> RACE_NOT_FOUND.
 func NotFound(resource string, message string, err error) *Error {
-	return New(resourceCode(resource, "NOT_FOUND", false), StatusNotFound, message, err)
+	return New(resourceCode(resource, "NOT_FOUND"), StatusNotFound, message, err)
 }
 
 // MethodNotAllowed reports an unsupported HTTP verb for the route (405).
@@ -117,12 +112,12 @@ func MethodNotAllowed(message string, err error) *Error {
 
 // Conflict reports a conflicting state for a resource (409), e.g. Conflict("USER", ...) -> USER_CONFLICT.
 func Conflict(resource string, message string, err error) *Error {
-	return New(resourceCode(resource, "CONFLICT", false), StatusConflict, message, err)
+	return New(resourceCode(resource, "CONFLICT"), StatusConflict, message, err)
 }
 
 // AlreadyExists reports a duplicate resource (409), e.g. AlreadyExists("SESSION", ...) -> SESSION_ALREADY_EXISTS.
 func AlreadyExists(resource string, message string, err error) *Error {
-	return New(resourceCode(resource, "ALREADY_EXISTS", false), StatusConflict, message, err)
+	return New(resourceCode(resource, "ALREADY_EXISTS"), StatusConflict, message, err)
 }
 
 // RateLimitExceeded reports a client exceeding its allowed request rate (429).
@@ -156,13 +151,8 @@ func UpstreamTimeout(message string, err error) *Error {
 	return New(CodeUpstreamTimeout, StatusGatewayTimeout, message, err)
 }
 
-// resourceCode builds a SCREAMING_SNAKE_CASE code from a resource/field name and a suffix,
-// e.g. resourceCode("race", "NOT_FOUND", false) -> "RACE_NOT_FOUND"
-// and resourceCode("email", "INVALID", true) -> "INVALID_EMAIL".
-func resourceCode(name string, suffix string, prefixed bool) Code {
-	name = strings.ToUpper(strings.TrimSpace(name))
-	if prefixed {
-		return Code(suffix + "_" + name)
-	}
-	return Code(name + "_" + suffix)
+// resourceCode builds a SCREAMING_SNAKE_CASE code from a resource name and a suffix,
+// e.g. resourceCode("race", "NOT_FOUND") -> "RACE_NOT_FOUND".
+func resourceCode(name string, suffix string) Code {
+	return Code(strings.ToUpper(strings.TrimSpace(name)) + "_" + suffix)
 }

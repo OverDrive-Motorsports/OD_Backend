@@ -15,12 +15,12 @@ import (
 	"time"
 )
 
-// TestReplayCacheQueries pins the raw SQL of the replay cache: only complete full-mode archives
-// are served (newest first), chunks come back in write order without their rows, chunk ids and
+// TestReplayCacheQueries pins the raw SQL of the replay cache: only complete archives are
+// served (newest first), no query reads the dropped "mode" column, chunks come back in write order without their rows, chunk ids and
 // rows are read as text, and every value is a bound parameter.
 func TestReplayCacheQueries(t *testing.T) {
 	cases := map[string][]string{
-		findCompleteArchiveQuery: {`"sessionId" = $1`, `"mode" = 'full'`, `("metadata"->>'complete') = 'true'`, `ORDER BY "generatedAt" DESC LIMIT 1`},
+		findCompleteArchiveQuery: {`"sessionId" = $1`, `("metadata"->>'complete') = 'true'`, `ORDER BY "generatedAt" DESC LIMIT 1`},
 		listArchiveChunksQuery:   {`"id"::text AS "id"`, `"archiveId" = $1`, `ORDER BY "chunkIndex"`},
 		chunkRowsQuery:           {`"rows"::text AS "rows"`, `"id" = $1::bigint`},
 		completeArchiveQuery:     {`'{"complete":true}'::jsonb`, `WHERE "id" = $1 AND NOT EXISTS`, `other."sessionId" = $2`, `(other."metadata"->>'complete') = 'true'`},
@@ -38,6 +38,11 @@ func TestReplayCacheQueries(t *testing.T) {
 	}
 	if strings.Contains(completeArchiveQuery, "DELETE") || strings.Contains(deleteStaleRecordings, `= 'true'`) {
 		t.Error("completing a recording must never delete a complete archive")
+	}
+	for _, query := range []string{findCompleteArchiveQuery, completeArchiveQuery, deleteStaleRecordings} {
+		if strings.Contains(query, `"mode"`) {
+			t.Errorf("query %q reads the dropped RaceArchive.mode column", query)
+		}
 	}
 	if strings.Contains(listArchiveChunksQuery, `"rows"`) {
 		t.Error("chunk listing must not load the rows")

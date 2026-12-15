@@ -41,10 +41,10 @@ Each service must also keep an isolated physical database connection in deployme
 
 | Item | Value |
 | --- | --- |
-| Main purpose | Store user-scoped provider connections and saved layouts |
-| Core entities | `ProviderConnection`, `UserPreset` |
+| Main purpose | Store the saved layouts of each user |
+| Core entities | `UserPreset` |
 | Strong relationship | none (a preset holds its layout as a JSON document) |
-| Main business identifiers | `userId`, `providerId`, `UserPreset.id` |
+| Main business identifiers | `userId`, `UserPreset.id` |
 | Main technical pattern | User configuration schema with client-owned JSON documents |
 
 ### `championship-service` database
@@ -61,7 +61,7 @@ Each service must also keep an isolated physical database connection in deployme
 
 | Item | Value |
 | --- | --- |
-| Main purpose | Store high-volume race read models, telemetry, incidents, media data, and archive exports |
+| Main purpose | Store high-volume race read models, telemetry, incidents, team radio, and the replay cache |
 | Core entities | `RaceLap`, `RaceTelemetrySample`, `RaceLocationSample`, `RacePositionSample`, `RaceArchive`, `RaceDatasetChunk`, others |
 | Strong relationship | `RaceArchive 1 -> N RaceDatasetChunk` (replay cache) |
 | Shared state | `RaceControlNotification`: race control batches polled by every instance |
@@ -77,10 +77,8 @@ The databases are independent, but several fields clearly act as logical bridges
 
 | Source service | Field | Target service | Meaning | Example |
 | --- | --- | --- | --- | --- |
-| `user-data-service` | `ProviderConnection.userId` | `auth-service` | Refers to the authenticated platform user | `550e8400-e29b-41d4-a716-446655440000` |
-| `user-data-service` | `ProviderConnection.providerId` | `championship-service` | Refers logically to a provider namespace or upstream source | `f1tv` |
+| `user-data-service` | `UserPreset.userId` | `auth-service` | Refers to the authenticated platform user | `550e8400-e29b-41d4-a716-446655440000` |
 | `race-data-service` | `sessionId` | `championship-service` | Refers logically to a race session defined in the competition catalog | `session_2026_miami_race` |
-| `race-data-service` | `driverId` in `SessionDriverBroadcast` | `championship-service` | Refers logically to a driver entity managed in the championship domain | `driver_1` |
 | `race-data-service` | `driverNumber` | `championship-service` | Refers to the race number used by standings and session data | `1` |
 
 <br>
@@ -112,7 +110,7 @@ Other services may reuse the user identifier logically, but they do not own auth
 
 ### User personalization boundary
 
-`user-data-service` owns mutable user preferences, saved presets, and provider connection settings.
+`user-data-service` owns the saved layout presets of each user.
 It should not duplicate authentication data or championship catalog data.
 
 ### Competition catalog boundary
@@ -140,8 +138,8 @@ This service acts as the most natural catalog reference for `sessionId`, `teamId
 - weather
 - pit stops
 - race control events
-- highlights
-- archives
+- overtakes and team radio
+- the replay cache
 
 It is optimized for read-heavy and timeline-heavy usage rather than master-data ownership.
 

@@ -46,9 +46,9 @@ func TestSecurityHeaders_OnGatewayAndProxiedResponses(t *testing.T) {
 	}
 
 	for name, rec := range map[string]*httptest.ResponseRecorder{
-		"gateway 401":     serve("/v1/race-data/championships", ""),
+		"gateway 401":     serve("/v1/race-data/championships/f1/replays", ""),
 		"gateway /health": serve("/health", ""),
-		"proxied 200":     serve("/v1/race-data/championships", "Bearer "+signTestJWT(t, "user", time.Minute)),
+		"proxied 200":     serve("/v1/race-data/championships/f1/replays", "Bearer "+signTestJWT(t, "user", time.Minute)),
 	} {
 		for header, want := range securityHeaders {
 			if got := rec.Header().Values(header); len(got) != 1 || got[0] != want {

@@ -20,8 +20,8 @@ import (
 )
 
 // fakeRaceLiveRepository is an in-memory ports.RaceLiveRepository used to exercise
-// RaceLiveUseCase without a DB, in the style of fakeRaceStreamRepository in
-// race_replay_stream_test.go.
+// RaceLiveUseCase without a DB, in the style of fakeRaceReplayRepository in
+// race_replay_test.go.
 type fakeRaceLiveRepository struct {
 	positions     []domain.RacePosition
 	driverNumbers []int

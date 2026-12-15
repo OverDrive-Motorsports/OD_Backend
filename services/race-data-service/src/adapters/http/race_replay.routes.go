@@ -3,7 +3,7 @@
 ## OverDrive 2026
 ## All Technical rights reserved
 ##
-## race_replay_stream.routes.go - Package httpadapter source file for services/race-data-service/src/adapters/http.
+## race_replay.routes.go - Package httpadapter source file for services/race-data-service/src/adapters/http.
 ##
 */
 
@@ -20,7 +20,7 @@ import (
 // is tens of megabytes and a mobile client may read it slowly.
 const replayWriteTimeout = 10 * time.Minute
 
-// registerRaceReplayStreamRoutes attaches this module's HTTP handlers to the service router.
-func registerRaceReplayStreamRoutes(mux *http.ServeMux, controller *RaceReplayStreamController) {
+// registerRaceReplayRoutes attaches this module's HTTP handlers to the service router.
+func registerRaceReplayRoutes(mux *http.ServeMux, controller *RaceReplayController) {
 	mux.Handle("GET /sessions/{sessionId}/race/replay", bootstrap.ExtendDeadlines(http.HandlerFunc(controller.GetReplay), 0, replayWriteTimeout))
 }

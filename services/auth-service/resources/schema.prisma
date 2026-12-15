@@ -73,7 +73,6 @@ model OAuthAccount {
 
 enum ProviderType {
   GOOGLE @map("Google")
-  F1TV   @map("F1TV")
 }
 
 // A refresh session. expiresAt is fixed at creation (absolute lifetime, see

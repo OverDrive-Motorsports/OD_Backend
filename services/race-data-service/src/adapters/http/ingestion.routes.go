@@ -20,10 +20,9 @@ import (
 func NewRouter(
 	healthController *HealthController,
 	ingestionController *IngestionController,
-	sessionController *SessionController,
 	raceLiveController *RaceLiveController,
 	telemetryController *TelemetryController,
-	raceReplayStreamController *RaceReplayStreamController,
+	raceReplayController *RaceReplayController,
 	replayCatalogController *ReplayCatalogController,
 	internalToken string,
 ) http.Handler {
@@ -34,10 +33,9 @@ func NewRouter(
 		internalIngestionReadTimeout,
 		internalIngestionWriteTimeout,
 	)))
-	registerSessionRoutes(mux, sessionController)
 	registerRaceLiveRoutes(mux, raceLiveController)
 	registerTelemetryRoutes(mux, telemetryController)
-	registerRaceReplayStreamRoutes(mux, raceReplayStreamController)
+	registerRaceReplayRoutes(mux, raceReplayController)
 	registerReplayCatalogRoutes(mux, replayCatalogController)
 	return withSecurityHeaders(mux)
 }
