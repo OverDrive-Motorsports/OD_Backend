@@ -39,11 +39,12 @@ handful of real `curl` calls as worked examples. For "how do I run this," see
   reaches championship-service as `/championships`), except where a route declares an
   upstream prefix (`/v1/presets/...` reaches user-data-service as `/presets/...`).
   It has no database and no business logic of its own.
-- **`auth-service`** owns users and their sessions, and issues the access tokens
+- **`auth-service`** owns users and their sessions: password accounts (with email
+  verification), OAuth sign-in (Google), refresh sessions. It issues the access tokens
   (EdDSA JWT signed with its private key, `sub` = user ID, `role` = `user` or `admin`, 15 min)
   and refresh tokens. The other components only hold the public key.
-- **`user-data-service`** stores per-user data (today: layout presets). It is the only
-  service that re-verifies the user's JWT itself and scopes every query to that user.
+- **`user-data-service`** stores per-user data (today: layout presets). Like the auth-service
+  session routes, it re-verifies the user's JWT itself and scopes every query to that user.
 - **`championship-service`** and **`race-data-service`** each own a private Postgres
   database (via Prisma) and expose a plain HTTP API.
 - **`ingestion-service`** has no database. It fetches data from the OpenF1 public
@@ -62,10 +63,35 @@ The examples below assume:
 
 ```bash
 export GW=http://localhost:3000
-# a user access token (15 minutes), from the public login route
+# a user access token (15 minutes), from the public login route (account registered and its
+# email confirmed, see "Get your tokens" in docs/getting-started.md)
 export TOKEN=$(curl -sS -X POST $GW/v1/auth/login -H 'Content-Type: application/json' \
   -d '{"email":"me@example.com","password":"..."}' | jq -r .token)
 ```
+
+## Signing in: password or OAuth
+
+Every sign-in ends with the same body, `{token, sessionId, refreshToken, expiresAt}`: a
+15-minute access token and a 90-day refresh session, renewed with `POST /v1/auth/refresh`
+(the refresh token rotates at each call).
+
+- **Password**: `POST /v1/auth/register` creates the account and emails a confirmation link
+  (24 hours); once it is opened, `POST /v1/auth/login` succeeds. Before that, login answers
+  `403 EMAIL_NOT_VERIFIED`.
+- **OAuth** (authorization code with PKCE, every route public):
+  1. `GET $GW/v1/auth/oauth/providers` lists the enabled providers (Google when the
+     `GOOGLE_OAUTH_*` variables are set).
+  2. `GET $GW/v1/auth/oauth/providers/google/authorize` returns `url`, `state` and
+     `codeVerifier`. The client stores the last two and opens `url`.
+  3. Google redirects to `GOOGLE_OAUTH_REDIRECT_URL` with `code` and `state`. The client checks
+     that this `state` is the stored one and stops otherwise: auth-service cannot tell whether
+     the user started this flow.
+  4. `POST $GW/v1/auth/oauth/google/login` with `{code, state, codeVerifier}`. auth-service
+     checks the signed, single-use `state` and its verifier, exchanges the code with Google,
+     requires a verified email and finds the account by Google's subject. `404
+     OAUTH_ACCOUNT_NOT_FOUND`: start again from step 2 and call `.../register`.
+
+Contract and error codes: `services/auth-service/doc/endpoint.md`.
 
 ## Example 1 - a simple read: `GET /v1/championship/championships`
 
@@ -317,7 +343,7 @@ Known exceptions, kept for now and listed in the backlog:
 
 - Each proxied prefix declares its access level (`domain.RouteAccess`, in
   `gateway/internal/config/routes_*.go`): **public** (only the `/v1/auth` login,
-  register, refresh and OAuth routes, an allow-list), **user** (data, presets, sessions: any valid access token) or
+  register, refresh, logout, email verification and OAuth routes, an allow-list), **user** (data, presets, sessions: any valid access token) or
   **admin** (`/v1/ingestion`: access token with the `admin` role, or the gateway
   token). `/health` and `/health/{service}` are also open, for infra liveness probes.
   A route without an access level stops the gateway at startup.

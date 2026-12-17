@@ -39,8 +39,12 @@ for the admin routes:
 ```bash
 TOKEN="$(curl -s -X POST http://localhost:3000/v1/auth/login -H 'Content-Type: application/json' \
   -d '{"email":"me@example.com","password":"..."}' | jq -r .token)"
-GATEWAY_TOKEN="$(grep '^GATEWAY_AUTH_TOKEN=' gateway/.env | cut -d= -f2-)"
+# Docker Compose passes the root .env to the gateway; with `go run`, read gateway/.env instead
+GATEWAY_TOKEN="$(grep '^GATEWAY_AUTH_TOKEN=' .env | cut -d= -f2-)"
 ```
+
+The login only succeeds once the account's email is confirmed: see "Get your tokens" in
+`docs/getting-started.md`.
 
 Liveness (no auth required, kept open for infra probes):
 
@@ -83,8 +87,14 @@ curl -i -H "Authorization: Bearer ${TOKEN}" \
 ## Routes
 
 - Full route mapping: [ROUTES.md](./ROUTES.md)
+- Auth: `/v1/auth/*` -> `auth-service` (login, register, refresh, logout, email verification
+  and OAuth are public; the session routes need a user access token)
+- User presets: `/v1/presets/*` -> `user-data-service`, user access token required; the
+  `/presets` prefix is forwarded (`/v1/presets/{presetId}` reaches `/presets/{presetId}`)
 - Championship public facade: `/v1/championship/*` -> `championship-service`
 - Race public facade: `/v1/race-data/*` -> `race-data-service`
+- Ingestion: `/v1/ingestion/*` -> `ingestion-service`, `admin` access token or
+  `GATEWAY_AUTH_TOKEN`
 
 ## Hexagonal Architecture (simple)
 
@@ -120,7 +130,7 @@ Additional route-specific validation:
 - `/v1/championship/drivers/{driverNumber}/profile` validates `driverNumber` is a positive integer
 - `/v1/championship/*?driverNumber=` validates the `driverNumber` query parameter is a positive integer when present
 - `/v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/...` validates `driverNumber` is a positive integer
-- `/v1/race-data/sessions/{sessionId}/race/{action}` validates `action` against the allowed race-live sub-resources (`position`, `laps`, `stints`, `pitstops`, `control`, `weather`, `radio`); `control` is a `POST` (long-poll) route, all others are `GET`
+- `/v1/race-data/sessions/{sessionId}/race/{action}` validates `action` against the allowed race-live sub-resources (`position`, `laps`, `stints`, `pitstops`, `control`, `weather`, `radio`, `replay`); `control` is a `POST` (long-poll) route, all others are `GET`
 - `/v1/race-data/sessions/{sessionId}/drivers/{driverNumber}/telemetry/{action}` validates `action` against the allowed telemetry sub-resources (`speed`, `engine`, `location`, `intervals`)
 - `/v1/race-data/*?driverNumber=` and `?lapNumber=` validate those query parameters are positive integers when present
 
@@ -173,8 +183,10 @@ Gateway liveness response:
 
 ## Configuration
 
-Set them in `gateway/.env` (or as process env vars). Secrets have no default: generate them
-with `openssl rand -hex 32`.
+Under Docker Compose they come from `docker-compose.yml`, which takes the secrets from the root
+`.env`. With `go run`, set them in `gateway/.env` (or as process env vars). Secrets have no
+default: generate `GATEWAY_AUTH_TOKEN` with `openssl rand -hex 32`; `AUTH_JWT_PUBLIC_KEY` is the
+public half of auth-service's key pair (`go run ./services/auth-service generate-jwt-key`).
 
 | Variable | Required | Example | Description |
 | --- | --- | --- | --- |

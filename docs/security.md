@@ -10,10 +10,11 @@ This document describes the current backend security posture for the active loca
 - `ingestion-service`
 - PostgreSQL through Docker Compose
 
-All five services plus the gateway now run under Docker Compose. Access tokens are signed with
+The five services and the gateway run under Docker Compose; clients reach them only through the
+gateway. Access tokens are signed with
 an Ed25519 key pair: `auth-service` requires the private key (`AUTH_JWT_PRIVATE_KEY`), the
 gateway and `user-data-service` the public key (`AUTH_JWT_PUBLIC_KEY`), all from the root
-`../.env`, and each refuses to start without a valid key of the right kind. The private key
+`.env`, and each refuses to start without a valid key of the right kind. The private key
 reaches auth-service only, so a compromised gateway or user-data-service can't mint tokens.
 
 ## User authentication (access tokens)
@@ -33,6 +34,28 @@ purpose only (HKDF), with its own `typ`. An access token is refused as a state a
 access token. The state is bound to the flow's PKCE verifier and single-use (recorded in the
 `UsedOAuthState` table when presented); the client must still compare the returned `state` with
 the one it stored (see "OAuth flow" in `services/auth-service/doc/endpoint.md`).
+
+### OAuth sign-in
+
+The client runs the authorization code flow with PKCE through auth-service's public routes
+(`/v1/auth/oauth/...`): authorize returns the provider `url`, a signed `state` (10 minutes) and
+the PKCE `codeVerifier`; the client sends the user to the provider, then posts
+`{code, state, codeVerifier}` to the login or register route. auth-service then:
+
+- refuses a `state` that is expired, issued for another provider, paired with another flow's
+  verifier or already used (`401`), before contacting the provider;
+- exchanges the code with the provider's client secret (`GOOGLE_OAUTH_CLIENT_SECRET`, held by
+  auth-service only) and the verifier, and reads the provider's identity;
+- refuses an identity whose email the provider does not report as verified (`403`);
+- finds the account by the provider's subject (`OAuthAccount`, unique per provider and
+  subject), never by email: login never signs in to an account the identity is not linked to,
+  and register refuses an email that belongs to another account (`409`) instead of linking it.
+
+The one check the backend cannot make is that the redirect belongs to a flow the user started:
+the client must compare the redirect's `state` with the one it stored and stop the flow
+otherwise. Without that check, an attacker's link carrying the attacker's own `code` and
+`state` would sign the user into the attacker's account. An OAuth account has no password
+(`User.passwordHash` is null), so `POST /login` never succeeds for it.
 
 Access model at the gateway (`gateway/ROUTES.md`):
 
@@ -74,7 +97,7 @@ start with a token shorter than 32 bytes.
 
 **Rotate it when the access model is deployed.** Earlier app builds embedded this token to
 call every route, so its current value must be treated as public: generate a new one
-(`openssl rand -hex 32`), set it in the deployment's `../.env`, restart the gateway, and give it
+(`openssl rand -hex 32`), set it in the deployment's `.env`, restart the gateway, and give it
 only to the scripts that trigger ingestion. Until then, anyone holding an old app build can
 trigger ingestion.
 
@@ -85,11 +108,6 @@ platform, mobile app), which do not enforce CORS. This is a decision, not an omi
 browser client (web dashboard, WebXR) is ever planned, add CORS handling at the gateway with an
 explicit origin allow-list (never `*` with credentials) and `OPTIONS` handled before the method
 checks.
-
-> Note: the sections below predate the gateway and describe the services as if they were
-> reached directly with no auth or rate limiting. The gateway now enforces mandatory
-> bearer-token auth and rate limiting on every proxied route, verify against
-> `gateway/internal` before relying on the details further down.
 
 ## HTTP Surface
 
@@ -102,6 +120,7 @@ Service ports, reachable from the host only:
 
 | Service | Port | Public local endpoints | Internal endpoints |
 | --- | ---: | --- | --- |
+| `auth-service` | `3001` | `/login`, `/register`, `/refresh`, `/logout`, `/verify-email`, `/oauth/...`, `/sessions` (user JWT required), health | none |
 | `user-data-service` | `3002` | `/presets` (user JWT required), health | none |
 | `championship-service` | `3003` | catalog and health endpoints | `POST /internal/ingestion/batches` |
 | `race-data-service` | `3004` | race data, telemetry, replay and health endpoints | `POST /internal/ingestion/batches` |
@@ -183,10 +202,10 @@ it (and generates the Prisma client of the services that have one), and the imag
 the binary on a distroless base: `static-debian12` for the gateway and ingestion-service,
 `cc-debian12` for the Prisma services, whose query engine (unpacked into `/tmp` at start) needs
 glibc and libssl. Images run as the distroless `nonroot` user (65532), contain no shell, no Go
-source and no `../.env` file (`.dockerignore` keeps `../.env`, `.git` and the generated Prisma clients
+source and no `.env` file (`.dockerignore` keeps `.env`, `.git` and the generated Prisma clients
 out of the build context); configuration comes from the environment only. The container health
 check runs the binary's own `healthcheck` command. CI builds every image and fails when it runs
-as another user or contains `.go`, `go.mod` or `../.env` files. Base images are pinned by tag and
+as another user or contains `.go`, `go.mod` or `.env` files. Base images are pinned by tag and
 updated by hand. The `*-dbsync` jobs (`db push`) and `docker-compose.dev.yml` are the
 development exceptions: they run the mounted sources in `golang:1.27`, for local use only.
 
@@ -205,11 +224,11 @@ development exceptions: they run the mounted sources in `golang:1.27`, for local
 
 ## Secrets And Local Config
 
-Local `../.env` files are ignored by git. Templates (`.env.template` at the root, and the
+Local `.env` files are ignored by git. Templates (`.env.template` at the root, and the
 per-service `.env.template` used to run a single service outside Docker) contain no secret
 value: every secret is empty and must be generated, e.g. `openssl rand -hex 32`. Host-side
 Prisma tools (`tools/prisma.sh`) build their database URL from `POSTGRES_USER` /
-`POSTGRES_PASSWORD` in the root `../.env`, which they parse without executing it; no credential is
+`POSTGRES_PASSWORD` in the root `.env`, which they parse without executing it; no credential is
 hard-coded.
 
 | Secret | Used by | Rule |
@@ -219,11 +238,14 @@ hard-coded.
 | `AUTH_JWT_PRIVATE_KEY` | auth-service only | Ed25519 private key (PKCS #8, base64 or PEM), from `go run ./services/auth-service generate-jwt-key` |
 | `AUTH_JWT_PUBLIC_KEY` | gateway, user-data-service | the matching public key; several comma-separated during a rotation |
 | `INTERNAL_INGESTION_TOKEN` | ingestion-service, championship-service, race-data-service | at least 32 bytes |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | auth-service only | from the Google OAuth client; optional (Google sign-in disabled when empty) |
+| `AUTH_SMTP_PASSWORD` | auth-service only | credential of the outgoing mail server; empty in development (emails written to the log) |
 
 `docker-compose.yml` reads Postgres and gateway credentials (`POSTGRES_USER`,
-`POSTGRES_PASSWORD`, `POSTGRES_DB`, `GATEWAY_AUTH_TOKEN`, ...) from a root `../.env`
-file via variable interpolation, with no hardcoded values or fallback defaults in
-the compose file itself, see `.env.template` for the expected keys. This keeps
+`POSTGRES_PASSWORD`, `POSTGRES_DB`, `GATEWAY_AUTH_TOKEN`, ...) from a root `.env`
+file via variable interpolation, with no hardcoded value nor default for any secret in
+the compose file itself (only non-secret settings such as ports, image tag, trusted proxies
+and the verification URL have a default), see `.env.template` for the expected keys. This keeps
 actual values out of version control, even for local development ones.
 
 These are development-grade values only. Production should source database and
@@ -245,7 +267,8 @@ gateway credentials from the deployment secret manager, not from a checked-in
 
 ## Known Gaps
 
-- This document predates the API gateway (`gateway/`), which now exists and is fully implemented. The gateway enforces the access model described above on every proxied route and applies in-memory token-bucket rate limiting; `/health` and `/health/{service}` are intentionally left open for infra probes. See `gateway/ROUTES.md` for current behavior, don't trust the bullet points below at face value.
+- The gateway rate limit is in memory, per gateway instance, and keys IPv6 clients per address (not per prefix), so a client holding a range of IPv6 addresses gets one bucket per address.
+- The gateway proxies `/v1/championship/internal/...` and `/v1/race-data/internal/...` like any other path under those prefixes: a user access token reaches `POST /internal/ingestion/batches`, where the `X-Internal-Token` check refuses it (`401`). The internal token is the only barrier on that route.
 - Login, refresh and logout are protected against brute force inside auth-service (see "Brute-force protection" in `services/auth-service/doc/endpoint.md`), and account creation has its own per-IP limit plus email verification of password accounts (see "Email verification"). The attempt counters are in memory, per process: several auth-service replicas each keep their own, and a restart resets them.
 - Email verification does not stop pre-registration of someone else's address: the address stays blocked while the link is valid (24 hours), and if its owner follows a link they did not ask for, they confirm an account whose password the registrant knows. The email tells them to ignore it if they did not register. An OAuth sign-up on an address held by an unconfirmed password account is refused (`409`) rather than taking it over.
 - `GET /verify-email` confirms on a GET (the link of the email), so a mail scanner opening links confirms the address too. That only proves the mailbox received the link, which is what is being checked.
