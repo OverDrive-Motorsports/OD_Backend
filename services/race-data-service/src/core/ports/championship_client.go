@@ -11,16 +11,8 @@ package ports
 
 import "context"
 
-// ChampionshipDriverRef, ChampionshipSessionRef, and ChampionshipEventRef mirror
+// ChampionshipSessionRef mirrors the session object of
 // championship-service's camelCase public contract.
-type ChampionshipDriverRef struct {
-	DriverNumber int    `json:"driverNumber"`
-	DriverName   string `json:"fullName"`
-	TeamID       string `json:"teamId"`
-	TeamName     string `json:"teamName"`
-	TeamColor    string `json:"teamColor"`
-}
-
 type ChampionshipSessionRef struct {
 	ID           string `json:"sessionId"`
 	EventID      string `json:"eventId"`
@@ -28,33 +20,13 @@ type ChampionshipSessionRef struct {
 	Status       string `json:"status"`
 	Name         string `json:"name"`
 	ExternalKey  string `json:"externalKey"`
-	BroadcastURL string `json:"broadcastUrl"`
 	StartedAtUTC string `json:"startTime"`
 	EndedAtUTC   string `json:"endTime"`
 }
 
-type ChampionshipEventRef struct {
-	ID          string `json:"eventId"`
-	Name        string `json:"name"`
-	CountryName string `json:"countryName"`
-	SeasonYear  int    `json:"seasonYear"`
-	ExternalKey string `json:"externalKey"`
-}
-
-// ChampionshipClient proxies read calls to championship-service. Note that
-// championship-service's public contract returns bare JSON arrays/objects
-// the pass-through methods below therefore return `any` and forward whatever
-// shape championship-service produces, instead of assuming an envelope.
+// ChampionshipClient reads the session catalog of championship-service, which owns the
+// sessions race-data stores samples for.
 type ChampionshipClient interface {
-	ListChampionships(ctx context.Context) (any, error)
-	ListChampionshipEvents(ctx context.Context, code string) (any, error)
-	GetEventPayload(ctx context.Context, eventID string) (any, error)
-	ListEventSessions(ctx context.Context, eventID string) (any, error)
+	// GetSession returns the session, or (nil, nil) when championship-service does not know it.
 	GetSession(ctx context.Context, sessionID string) (*ChampionshipSessionRef, error)
-	GetEvent(ctx context.Context, eventID string) (*ChampionshipEventRef, error)
-	ListSessionDrivers(ctx context.Context, sessionID string) ([]ChampionshipDriverRef, error)
-	ListSessionTeams(ctx context.Context, sessionID string) ([]map[string]any, error)
-	GetSessionDataset(ctx context.Context, sessionID string, dataset string) (map[string]any, error)
-	GetSessionRaceStandings(ctx context.Context, sessionID string) (any, error)
-	GetSessionBroadcast(ctx context.Context, sessionID string) (map[string]any, error)
 }

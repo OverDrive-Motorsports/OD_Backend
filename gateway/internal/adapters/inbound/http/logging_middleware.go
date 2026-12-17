@@ -14,6 +14,7 @@ package httpinbound
 import (
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -28,25 +29,26 @@ func (r *statusRecorder) WriteHeader(statusCode int) {
 }
 
 // Flush forwards to the underlying ResponseWriter's Flush, if it implements
-// http.Flusher. This is required for streaming responses (e.g. Server-Sent
-// Events): embedding the http.ResponseWriter INTERFACE only promotes the
-// methods declared on that interface (Header/Write/WriteHeader) — it does
-// NOT promote Flush(), since that belongs to the separate http.Flusher
-// interface, even though the concrete *http.response underneath implements
-// it. Without this explicit forward, statusRecorder silently breaks
-// httputil.ReverseProxy's immediate flush for text/event-stream responses:
-// bytes get buffered until the whole response completes instead of arriving
-// frame-by-frame. No current route in this codebase streams a response
-// (race-data-service's former /race/replay/stream SSE endpoint was replaced
-// by the plain-JSON /race/replay bulk dump), so this forwarding is currently
-// unexercised in production — kept in place, and covered by
-// flush_passthrough_test.go, as a guard for the next streaming endpoint. Any future
-// ResponseWriter wrapper added to this package's middleware chain needs the
-// same treatment (Flush and, if ever needed, Hijack/Push/etc.).
+// http.Flusher. Streamed responses need the flush to reach the real writer:
+// embedding the http.ResponseWriter INTERFACE only promotes the methods
+// declared on that interface (Header/Write/WriteHeader) - it does NOT promote
+// Flush(). httputil.ReverseProxy flushes through http.NewResponseController,
+// which uses this method or, failing it, Unwrap below; a wrapper with neither
+// buffers a response without a Content-Length until it completes.
+// race-data-service's GET /race/replay streams its JSON dump that way;
+// flush_passthrough_test.go guards the whole flush path. Any future
+// ResponseWriter wrapper added to this package's middleware chain needs Flush
+// or Unwrap (and, if ever needed, Hijack/Push/etc.).
 func (r *statusRecorder) Flush() {
 	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+// Unwrap exposes the underlying ResponseWriter to http.ResponseController, so a handler behind
+// the logger can still extend its write deadline (ExtendWriteDeadline) or flush.
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 func RequestLogger(next http.Handler) http.Handler {
@@ -56,6 +58,6 @@ func RequestLogger(next http.Handler) http.Handler {
 
 		next.ServeHTTP(recorder, r)
 
-		log.Printf("%s %s status=%d duration=%s remote=%s", r.Method, r.URL.Path, recorder.statusCode, time.Since(start).Round(time.Millisecond), r.RemoteAddr)
+		log.Printf("%s %s status=%d duration=%s remote=%s", strconv.Quote(r.Method), strconv.Quote(r.URL.Path), recorder.statusCode, time.Since(start).Round(time.Millisecond), strconv.Quote(r.RemoteAddr))
 	})
 }

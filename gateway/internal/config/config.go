@@ -15,20 +15,24 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"overdrive/gateway/internal/core/domain"
 )
 
 type Config struct {
 	HTTPPort            string
 	AuthToken           string
-	UserJWTSecret       string
+	UserJWTPublicKey    string
 	RateLimitRPS        float64
 	RateLimitBurst      float64
-	Routes              map[string][]*url.URL
+	TrustedProxies      []*net.IPNet
+	Routes              []domain.Route
 	ServiceHealthRoutes map[string][]*url.URL
 }
 
@@ -50,9 +54,18 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	authToken, _ := os.LookupEnv("GATEWAY_AUTH_TOKEN")
+	authToken, err := getRequiredEnv("GATEWAY_AUTH_TOKEN")
+	if err != nil {
+		return Config{}, err
+	}
+	// The presented token is trimmed before comparison, so the configured one must be too.
+	authToken = strings.TrimSpace(authToken)
+	if err := validateGatewayToken(authToken); err != nil {
+		return Config{}, err
+	}
 
-	userJWTSecret, err := getRequiredEnv("AUTH_JWT_SECRET")
+	// The public key of auth-service: the gateway checks access tokens but cannot sign one.
+	userJWTPublicKey, err := getRequiredEnv("AUTH_JWT_PUBLIC_KEY")
 	if err != nil {
 		return Config{}, err
 	}
@@ -67,6 +80,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	trustedProxies, err := parseTrustedProxies(os.Getenv("GATEWAY_TRUSTED_PROXIES"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	targets, err := buildUpstreamTargets()
 	if err != nil {
 		return Config{}, err
@@ -75,9 +93,10 @@ func Load() (Config, error) {
 	return Config{
 		HTTPPort:            httpPort,
 		AuthToken:           authToken,
-		UserJWTSecret:       userJWTSecret,
+		UserJWTPublicKey:    userJWTPublicKey,
 		RateLimitRPS:        rps,
 		RateLimitBurst:      burst,
+		TrustedProxies:      trustedProxies,
 		Routes:              buildRoutes(targets),
 		ServiceHealthRoutes: buildServiceHealthRoutes(targets),
 	}, nil
@@ -185,6 +204,19 @@ func parsePositiveFloat(key string) (float64, error) {
 	return value, nil
 }
 
+// minGatewayTokenBytes is the minimum length of GATEWAY_AUTH_TOKEN: it opens the admin routes,
+// so it must be as hard to guess as the other shared secrets (32 random bytes).
+const minGatewayTokenBytes = 32
+
+// validateGatewayToken refuses a GATEWAY_AUTH_TOKEN shorter than minGatewayTokenBytes, so a
+// weak admin credential stops the gateway at startup.
+func validateGatewayToken(token string) error {
+	if len(strings.TrimSpace(token)) < minGatewayTokenBytes {
+		return fmt.Errorf("GATEWAY_AUTH_TOKEN must be at least %d bytes (generate it with: openssl rand -hex 32)", minGatewayTokenBytes)
+	}
+	return nil
+}
+
 func getRequiredEnv(key string) (string, error) {
 	value := os.Getenv(key)
 	if value == "" {
@@ -194,6 +226,9 @@ func getRequiredEnv(key string) (string, error) {
 	return value, nil
 }
 
+// loadDotEnv loads gateway/.env (or .env when started from gateway/) when it exists. The file
+// is optional: in a container the variables come from the environment, and Load then checks the
+// required ones. A file that exists but cannot be read or parsed is still an error.
 func loadDotEnv() error {
 	paths := []string{filepath.Join("gateway", ".env")}
 
@@ -201,27 +236,20 @@ func loadDotEnv() error {
 		paths = append(paths, ".env")
 	}
 
-	loadedAtLeastOne := false
 	for _, path := range paths {
-		if err := applyDotEnvFile(path); err == nil {
-			loadedAtLeastOne = true
-			break
-		} else if errors.Is(err, os.ErrNotExist) {
-			continue
-		} else {
+		err := applyDotEnvFile(path)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-
-	if !loadedAtLeastOne {
-		return fmt.Errorf("unable to find gateway .env (expected %s)", strings.Join(paths, " or "))
-	}
-
 	return nil
 }
 
 func applyDotEnvFile(path string) error {
-	file, err := os.Open(path)
+	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return err
 	}
@@ -253,4 +281,30 @@ func applyDotEnvFile(path string) error {
 	}
 
 	return scanner.Err()
+}
+
+// parseTrustedProxies parses GATEWAY_TRUSTED_PROXIES: a comma-separated list of IPs or CIDRs of
+// the reverse proxies placed in front of the gateway. Only their X-Forwarded-For is trusted to
+// identify the client (rate limiting). Empty means no proxy: the TCP peer is the client.
+func parseTrustedProxies(raw string) ([]*net.IPNet, error) {
+	var networks []*net.IPNet
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if !strings.Contains(entry, "/") {
+			if ip := net.ParseIP(entry); ip != nil && ip.To4() != nil {
+				entry += "/32"
+			} else {
+				entry += "/128"
+			}
+		}
+		_, network, err := net.ParseCIDR(entry)
+		if err != nil {
+			return nil, fmt.Errorf("GATEWAY_TRUSTED_PROXIES: invalid entry %q", entry)
+		}
+		networks = append(networks, network)
+	}
+	return networks, nil
 }

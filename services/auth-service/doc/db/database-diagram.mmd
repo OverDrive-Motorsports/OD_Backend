@@ -4,6 +4,8 @@ erDiagram
         string email UK
         string displayName
         string passwordHash
+        UserRole role
+        boolean emailVerified
         datetime createdAt
         datetime updatedAt
     }
@@ -12,6 +14,25 @@ erDiagram
         string id PK
         string userID FK
         string refreshTokenHash
+        datetime expiresAt
+        datetime createdAt
+    }
+
+    EMAIL_VERIFICATION {
+        string tokenDigest PK
+        string userID FK
+        datetime expiresAt
+        datetime createdAt
+    }
+
+    ROTATED_REFRESH_TOKEN {
+        string tokenDigest PK
+        string sessionID FK
+        datetime createdAt
+    }
+
+    USED_OAUTH_STATE {
+        string id PK
         datetime expiresAt
         datetime createdAt
     }
@@ -25,11 +46,18 @@ erDiagram
         datetime updatedAt
     }
 
+    USER_ROLE {
+        enum user
+        enum admin
+    }
+
     PROVIDER_TYPE {
         enum GOOGLE "Google"
-        enum F1TV "F1TV"
     }
 
     USER ||--o{ AUTH_SESSION : owns
+    AUTH_SESSION ||--o{ ROTATED_REFRESH_TOKEN : retired
+    USER ||--o{ EMAIL_VERIFICATION : confirms
     USER ||--o{ OAUTH_ACCOUNT : owns
+    USER }o--|| USER_ROLE : role
     OAUTH_ACCOUNT }o--|| PROVIDER_TYPE : provider

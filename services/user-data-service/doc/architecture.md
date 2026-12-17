@@ -2,7 +2,7 @@
 
 ## Service purpose
 
-`user-data-service` stores the personalised user experience: today, the AR/VR layout presets of each user (`/presets`). `ProviderConnection` exists in the schema but has no endpoint yet.
+`user-data-service` stores the personalised user experience: today, the AR/VR layout presets of each user (`/presets`).
 
 ## Current architecture
 
@@ -20,12 +20,13 @@ This service follows a simple layered architecture with clear responsibilities:
 ## Authentication
 
 Presets are private per-user data. `src/adapters/http/middleware.go` (`requireUser`) verifies
-the `Authorization: Bearer <access token>` header with `shared/authjwt` (HS256 only, expiry
-required, secret `AUTH_JWT_SECRET`) and puts the token's `sub` in the request context. It is
+the `Authorization: Bearer <access token>` header with `shared/authjwt` (EdDSA only; `typ`,
+`iss`, `aud` and expiry checked; auth-service's public key `AUTH_JWT_PUBLIC_KEY`, so this service
+can verify tokens but not sign any) and puts the token's `sub` in the request context. It is
 the **only** source of the user ID; every repository query is scoped by it, so another user's
 preset behaves like a missing one (`404`). The service refuses to start without
-`AUTH_JWT_SECRET`. The gateway checks the same token on `/presets` before proxying (defence in
-depth), but the service never trusts the gateway alone since its port is also reachable
+a valid `AUTH_JWT_PUBLIC_KEY`. The gateway checks the same token on `/v1/presets` and `/presets` before
+proxying (defence in depth), but the service never trusts the gateway alone since its port is also reachable
 directly in local Docker.
 
 ## Presets
