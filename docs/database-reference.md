@@ -7,8 +7,8 @@ At the moment, 4 services own a database:
 
 | Service | Main role | Local database documentation |
 | --- | --- | --- |
-| `auth-service` | Authentication and refresh sessions | `services/auth-service/doc/db/database-reference.md` |
-| `user-data-service` | User preferences, provider links, saved layouts | `services/user-data-service/doc/db/database-reference.md` |
+| `auth-service` | Accounts, password and OAuth sign-in, refresh sessions | `services/auth-service/doc/db/database-reference.md` |
+| `user-data-service` | Saved layouts (presets) of each user | `services/user-data-service/doc/db/database-reference.md` |
 | `championship-service` | Championship catalog, calendar, participants, standings | `services/championship-service/doc/db/database-reference.md` |
 | `race-data-service` | Telemetry, race timeline, media data, dataset archives | `services/race-data-service/doc/db/database-reference.md` |
 
@@ -31,10 +31,12 @@ Each service must also keep an isolated physical database connection in deployme
 
 | Item | Value |
 | --- | --- |
-| Main purpose | Store platform users and refresh-token sessions |
-| Core entities | `User`, `AuthSession` |
-| Strong relationship | `User 1 -> N AuthSession` |
-| Main business identifiers | `User.id`, `User.email` |
+| Main purpose | Store platform users, their sign-in methods and refresh-token sessions |
+| Core entities | `User`, `AuthSession`, `RotatedRefreshToken`, `OAuthAccount`, `EmailVerification`, `UsedOAuthState` |
+| Enums | `UserRole` (`user`, `admin`), `ProviderType` (`GOOGLE`) |
+| Strong relationships | `User 1 -> N AuthSession 1 -> N RotatedRefreshToken`, `User 1 -> N OAuthAccount`, `User 1 -> N EmailVerification` |
+| Sign-in methods | `User.passwordHash` is nullable: an account created through OAuth has no password; an `OAuthAccount` links one provider identity (`provider`, `providerSubject`, unique) to one account |
+| Main business identifiers | `User.id`, `User.email`, `OAuthAccount (provider, providerSubject)` |
 | Main technical pattern | Small transactional schema with strict ownership and cascade delete |
 
 ### `user-data-service` database
@@ -78,7 +80,7 @@ The databases are independent, but several fields clearly act as logical bridges
 | Source service | Field | Target service | Meaning | Example |
 | --- | --- | --- | --- | --- |
 | `user-data-service` | `UserPreset.userId` | `auth-service` | Refers to the authenticated platform user | `550e8400-e29b-41d4-a716-446655440000` |
-| `race-data-service` | `sessionId` | `championship-service` | Refers logically to a race session defined in the competition catalog | `session_2026_miami_race` |
+| `race-data-service` | `sessionId` | `championship-service` | Refers logically to a race session defined in the competition catalog | `openf1:session:9998` |
 | `race-data-service` | `driverNumber` | `championship-service` | Refers to the race number used by standings and session data | `1` |
 
 <br>
@@ -105,7 +107,7 @@ They do not mean that the services share one physical database.
 
 ### Authentication boundary
 
-`auth-service` owns user identity and refresh-session lifecycle.
+`auth-service` owns user identity, sign-in methods (password, OAuth identities) and the refresh-session lifecycle.
 Other services may reuse the user identifier logically, but they do not own authentication data.
 
 ### User personalization boundary
@@ -178,5 +180,4 @@ The database split is enforced by configuration as well as by schema design.
 | `championship-service` | `services/championship-service/resources/schema.prisma` | `CHAMPIONSHIP_DATABASE_URL` | `overdrive_championship` |
 | `race-data-service` | `services/race-data-service/resources/schema.prisma` | `RACE_DATA_DATABASE_URL` | `overdrive_race_data` |
 
-When Prisma is executed from the repository root, it loads the `../.env` file from the owning service directory before resolving the datasource URL.
-If a service-specific environment variable is missing, the local fallback still targets that service's own database rather than a shared `overdrive` database.
+`tools/prisma.sh <service> ...` uses the schema's `*_DATABASE_URL` when it is set (environment, then the service `.env`), otherwise it builds the URL of that service's own database from the root `.env`; it never targets a shared database.

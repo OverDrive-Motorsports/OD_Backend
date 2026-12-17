@@ -61,6 +61,9 @@ Forwarded/proxy headers added by gateway:
 - `X-Forwarded-Host`
 - `X-Forwarded-Proto`
 - `X-Forwarded-For`
+- `X-Client-IP`: the client IP the gateway resolved (TCP peer, or `X-Forwarded-For` from
+  `GATEWAY_TRUSTED_PROXIES`); a value sent by the client is replaced. auth-service uses it for
+  its brute-force and registration limits.
 
 ## Health Routes
 
@@ -125,10 +128,8 @@ Gateway validates `{dataset}` against the following list before proxying:
 - `championship_drivers`
 - `championship_teams`
 
-If `{dataset}` is not in this list, gateway returns:
-
-- status `400`
-- body `{ "error": "invalid parameter" }`
+If `{dataset}` is not in this list, the gateway answers `400` with
+`{"error":{"code":"VALIDATION_ERROR","status":400,"message":"invalid parameter"}}`.
 
 ## Race V1 Public Endpoints
 
@@ -231,15 +232,9 @@ response has an `X-Next-Offset` header holding the offset of the next page; with
 is the last one. The JSON shape is unchanged. A list of more than 50000 rows requested without
 paging is cut at 50000 and only `X-Next-Offset` tells it: clients must follow it.
 
-### WebSocket Live
-
-| Gateway | Upstream |
-| --- | --- |
-| `WS /v1/race-data/live?sessionId={sessionId}` | `WS /live?sessionId={sessionId}` |
-
 ### Parameter Validation
 
-Gateway returns `400` with `{ "error": "invalid parameter" }` when one of these values is invalid on `/v1/race-data/*`:
+Gateway returns `400` with `{"error":{"code":"VALIDATION_ERROR","status":400,"message":"invalid parameter"}}` when one of these values is invalid on `/v1/race-data/*`:
 
 - `action` for `/sessions/{sessionId}/race/{action}` (allowed: `position`, `laps`, `stints`, `pitstops`, `control`, `weather`, `radio`, `replay`)
 - `action` for `/sessions/{sessionId}/drivers/{driverNumber}/telemetry/{action}` (allowed: `speed`, `engine`, `location`, `intervals`)
@@ -265,7 +260,7 @@ any `driverNumber` query parameter on `/v1/championship/*` as a positive integer
 
 ## Notes
 
-- Gateway target URLs are read from `gateway/.env` (or process env vars), not from hardcoded defaults.
+- Gateway target URLs (`*_SERVICE_URLS`) come from the environment (set by `docker-compose.yml`), or from `gateway/.env` when the gateway runs with `go run`; there is no hardcoded default.
 - Multiple URLs in one `*_SERVICE_URLS` variable are load-balanced with round-robin.
 - Rate limiting is currently in-memory; counters reset when gateway restarts.
 - Connection limits: headers within 5 s, request read within 30 s, response written within
@@ -300,6 +295,33 @@ such as `/v1/auth/sessions%2F...`) needs a user access token. Encoded dot segmen
 public route (`/v1/auth/oauth/%2E%2E/sessions`) are forwarded as-is; auth-service's router
 answers them with a redirect and its session routes check the token themselves. Payloads and rules:
 `services/auth-service/doc/endpoint.md`.
+
+### OAuth sign-in (client contract)
+
+1. `GET /v1/auth/oauth/providers`: the enabled providers (`[{ "id": "google", "name": "Google" }]`).
+2. `GET /v1/auth/oauth/providers/{providerId}/authorize`: `{ url, state, codeVerifier }`. The
+   client stores `state` and `codeVerifier` for this flow only and sends the user to `url`.
+3. The provider redirects to the configured redirect URL with `?code=...&state=...`. **The
+   client compares this `state` with the stored one and stops the flow if they differ**,
+   without calling the backend: only the client can tell that the redirect belongs to a flow it
+   started.
+4. `POST /v1/auth/oauth/{providerId}/login` with `{ code, state, codeVerifier }`; it answers
+   the same body as password login (`{ token, sessionId, refreshToken, expiresAt }`). `404 OAUTH_ACCOUNT_NOT_FOUND`: no account is linked yet, restart at step 2
+   and call `POST /v1/auth/oauth/{providerId}/register` (optional `username`) with the new
+   values: the code and the state are single-use. A `401` (state refused or code rejected)
+   also means restart at step 2.
+
+Details and the error table: "OAuth flow" in `services/auth-service/doc/endpoint.md`.
+
+## Ingestion (`/v1/ingestion`, admin)
+
+| Gateway route | Upstream route (`ingestion-service`) |
+| --- | --- |
+| `POST /v1/ingestion/providers/openf1/ingestions` | `POST /providers/openf1/ingestions` |
+
+Needs an access token with the `admin` role or `GATEWAY_AUTH_TOKEN`. Body limit 1 MiB; the
+gateway lets the route take up to 30 minutes. Payload and resources:
+`services/ingestion-service/doc/endpoint.md`.
 
 ## User presets (`/v1/presets`, user JWT)
 

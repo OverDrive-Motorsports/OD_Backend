@@ -4,13 +4,31 @@ flowchart TB
 id
 email
 displayName
-passwordHash
-role"]
+passwordHash (null for OAuth-only)
+role
+emailVerified"]
         AUTH_SESSION["AuthSession
 userID
 refreshTokenHash
 expiresAt"]
+        AUTH_ROTATED["RotatedRefreshToken
+tokenDigest
+sessionID"]
+        AUTH_OAUTH["OAuthAccount
+userID
+provider (ProviderType)
+providerSubject"]
+        AUTH_VERIFY["EmailVerification
+tokenDigest
+userID
+expiresAt"]
+        AUTH_STATE["UsedOAuthState
+id
+expiresAt"]
         AUTH_USER --> AUTH_SESSION
+        AUTH_SESSION --> AUTH_ROTATED
+        AUTH_USER --> AUTH_OAUTH
+        AUTH_USER --> AUTH_VERIFY
     end
 
     subgraph USER_DATA_DB["user-data-service database"]

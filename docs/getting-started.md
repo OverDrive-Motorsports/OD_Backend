@@ -22,7 +22,7 @@ The backend is a set of small Go services plus a gateway that sits in front of t
 
 ## 2. Start the stack
 
-First, create the root `../.env` from the template:
+First, create the root `.env` from the template:
 
 ```bash
 cp .env.template .env
@@ -45,12 +45,12 @@ go run ./services/auth-service generate-jwt-key
 There is deliberately no default: the services refuse to start when a key is missing or not an
 Ed25519 key of the right kind, or `INTERNAL_INGESTION_TOKEN` is missing or shorter than 32 bytes, and a **new** Postgres volume
 refuses an empty password. The failing container exits and `docker compose up` stops with
-`dependency failed to start` until the `../.env` is complete.
+`dependency failed to start` until the `.env` is complete.
 
 **Upgrading an existing checkout.** Postgres only reads `POSTGRES_PASSWORD` when it creates its
 volume: an existing `overdrive-postgres-data` volume keeps the password it was created with.
 After pulling this change:
-1. Add `INTERNAL_INGESTION_TOKEN` to your `../.env`. Replace `AUTH_JWT_SECRET`, no longer used,
+1. Add `INTERNAL_INGESTION_TOKEN` to your `.env`. Replace `AUTH_JWT_SECRET`, no longer used,
    with `AUTH_JWT_PRIVATE_KEY` and `AUTH_JWT_PUBLIC_KEY` (see above), also in
    `services/*/.env` and `gateway/.env` if you run services outside Compose. Users must log in
    again or refresh: access tokens signed with the old secret are refused.
@@ -63,15 +63,15 @@ After pulling this change:
    ```
    or start from an empty database (all data lost, re-ingest afterwards):
    `docker compose down -v && docker compose up -d --build`.
-3. The services now run from images that contain no `../.env` file: Google sign-in settings come
-   from the root `../.env` (`GOOGLE_OAUTH_*`), not from `services/auth-service/.env`. For the same
+3. The services now run from images that contain no `.env` file: Google sign-in settings come
+   from the root `.env` (`GOOGLE_OAUTH_*`), not from `services/auth-service/.env`. For the same
    reason, the optional tuning variables a service reads (`SHUTDOWN_TIMEOUT`,
    `REPLAY_MAX_CONCURRENT`, `REPLAY_CACHE_MAX_CONCURRENT`, `RACE_CONTROL_MAX_WAITERS`,
    `RACE_CONTROL_MAX_WAITERS_PER_SESSION`, `OPENF1_MAX_RESPONSE_BYTES`, ...) no longer come from
    `services/<service>/.env` under Compose: they keep their defaults unless added to that
    service's `environment:` in `docker-compose.yml`. This also holds with the development
    override: a variable Compose sets, even to an empty value (`GOOGLE_OAUTH_*`), wins over the
-   service's `../.env` file.
+   service's `.env` file.
 
 Only the gateway (`3000`) is reachable from the network; the service ports (`3001`-`3005`) and
 Postgres (`5432`) only answer on `localhost`.
@@ -96,31 +96,57 @@ and the development override run as your host user (`HOST_UID`/`HOST_GID` in `.e
 If `5432` or `3000` is already taken on your machine, see "Port already in use" in the
 troubleshooting section.
 
+Every example below calls the gateway through `$GW`. Set it once per shell (change the port if
+you moved `GATEWAY_HOST_PORT`):
+
+```bash
+GW=http://localhost:3000
+```
+
 Check everything is up:
 
 ```bash
 docker compose ps
-curl -fsS http://localhost:3000/health
+curl -fsS $GW/health
 ```
 
-`http://localhost:3000/health` is the gateway's own liveness check - it doesn't
+`$GW/health` is the gateway's own liveness check - it doesn't
 require authentication (data routes do, see below).
 
 ## 3. Get your tokens
 
 Data routes (`/v1/championship`, `/v1/race-data`, `/v1/presets`) need a **user access
-token**. Create an account and keep its token (the register and login routes are
-public; the token lasts 15 minutes, log in again to get a new one):
+token**, kept in `$TOKEN` for the examples. The register, email verification and login routes
+are public. Create an account:
 
 ```bash
-curl -s -X POST http://localhost:3000/v1/auth/register -H 'Content-Type: application/json' \
-  -d '{"email":"dev@example.com","password":"dev-password","username":"Dev"}' > /dev/null
-TOKEN=$(curl -s -X POST http://localhost:3000/v1/auth/login -H 'Content-Type: application/json' \
+curl -s -X POST $GW/v1/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"dev@example.com","password":"dev-password","username":"Dev"}'
+```
+
+It answers `{"emailVerificationRequired":true}`: the account can log in once its email is
+confirmed. With `AUTH_SMTP_HOST` empty (the development default) no email is sent; auth-service
+writes it, with the link, to its log instead. Confirm the address with the link's token (the email is sent in
+the background: if `VERIFY_TOKEN` comes out empty, wait a second and run the block again):
+
+```bash
+VERIFY_TOKEN=$(docker compose logs --no-log-prefix auth-service \
+  | grep -o 'verify-email?token=[^[:space:]]*' | tail -1 | cut -d= -f2-)
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $GW/v1/auth/verify-email \
+  -H 'Content-Type: application/json' -d "{\"token\":\"$VERIFY_TOKEN\"}"
+```
+
+`204` means confirmed. A `409 EMAIL_ALREADY_EXISTS` at register means the account already
+exists (the database volume survived a restart): skip to the login. Then log in and keep the token (15 minutes; log in again, or call
+`POST /v1/auth/refresh` with the returned `sessionId` and `refreshToken`, to get a new one):
+
+```bash
+TOKEN=$(curl -s -X POST $GW/v1/auth/login -H 'Content-Type: application/json' \
   -d '{"email":"dev@example.com","password":"dev-password"}' | jq -r .token)
 ```
 
 Ingestion (`/v1/ingestion`) is reserved to administrators. From a script, use the
-`GATEWAY_AUTH_TOKEN` value of the root `../.env` (never put it in a client app):
+`GATEWAY_AUTH_TOKEN` value of the root `.env` (never put it in a client app):
 
 ```bash
 GATEWAY_TOKEN=$(grep '^GATEWAY_AUTH_TOKEN=' .env | cut -d= -f2-)
@@ -142,7 +168,7 @@ up; the example below is the 2025 Chinese Grand Prix race).
 dependency order automatically:
 
 ```bash
-curl -X POST http://localhost:3000/v1/ingestion/providers/openf1/ingestions \
+curl -X POST $GW/v1/ingestion/providers/openf1/ingestions \
   -H "Authorization: Bearer $GATEWAY_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{
@@ -164,7 +190,7 @@ ingested):
 ```bash
 SESSION_ID="openf1:session:9998"
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3000/v1/championship/sessions/$SESSION_ID/drivers"
+  "$GW/v1/championship/sessions/$SESSION_ID/drivers"
 ```
 
 Session and driver IDs are **not** the raw OpenF1 numbers - the backend builds its
@@ -176,10 +202,10 @@ guessing.
 
 ```bash
 for driver in $(curl -s -H "Authorization: Bearer $TOKEN" \
-    "http://localhost:3000/v1/championship/sessions/$SESSION_ID/drivers" \
+    "$GW/v1/championship/sessions/$SESSION_ID/drivers" \
     | grep -o '"driverNumber":[0-9]*' | grep -o '[0-9]*'); do
   echo "ingesting driver $driver..."
-  curl -X POST http://localhost:3000/v1/ingestion/providers/openf1/ingestions \
+  curl -X POST $GW/v1/ingestion/providers/openf1/ingestions \
     -H "Authorization: Bearer $GATEWAY_TOKEN" \
     -H 'Content-Type: application/json' \
     -d "{\"meeting_key\":1255,\"session_key\":9998,\"driver_number\":$driver,\"resources\":[\"car_data\",\"location\"],\"dispatch\":true}"
@@ -197,33 +223,33 @@ Replace `$SESSION_ID` / driver number `63` with whatever you actually ingested.
 **Championship metadata:**
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" http://localhost:3000/v1/championship/championships
+curl -H "Authorization: Bearer $TOKEN" $GW/v1/championship/championships
 
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3000/v1/championship/sessions/$SESSION_ID/standings"
+  "$GW/v1/championship/sessions/$SESSION_ID/standings"
 
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3000/v1/championship/drivers/63/profile?championshipCode=f1"
+  "$GW/v1/championship/drivers/63/profile?championshipCode=f1"
 ```
 
 **Live race data:**
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3000/v1/race-data/sessions/$SESSION_ID/race/laps?driverNumber=63"
+  "$GW/v1/race-data/sessions/$SESSION_ID/race/laps?driverNumber=63"
 
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3000/v1/race-data/sessions/$SESSION_ID/race/stints"
+  "$GW/v1/race-data/sessions/$SESSION_ID/race/stints"
 
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3000/v1/race-data/sessions/$SESSION_ID/race/weather"
+  "$GW/v1/race-data/sessions/$SESSION_ID/race/weather"
 ```
 
 **Telemetry:**
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3000/v1/race-data/sessions/$SESSION_ID/drivers/63/telemetry/speed"
+  "$GW/v1/race-data/sessions/$SESSION_ID/drivers/63/telemetry/speed"
 ```
 
 **Race control, as a long-poll:** this call blocks (up to 30 seconds) until a new
@@ -232,7 +258,7 @@ next one - that's the intended usage pattern, not a bug if it "hangs" for a whil
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3000/v1/race-data/sessions/$SESSION_ID/race/control"
+  "$GW/v1/race-data/sessions/$SESSION_ID/race/control"
 ```
 
 All responses are JSON, camelCase fields, and lists come back as plain arrays
@@ -273,16 +299,19 @@ the binaries look for `.env` files relative to the current directory.
    ```bash
    cp services/auth-service/.env.template services/auth-service/.env
    ```
-   A service also reads the root `.env`, whose values win: the secrets (`AUTH_JWT_SECRET`,
-   `INTERNAL_INGESTION_TOKEN`) come from there, the service file only adds its own port, database
-   URL and upstream URLs.
+   A service also reads the root `.env`, loaded first: any key it holds wins over the service
+   file, **even with an empty value**. The secrets (`AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY`,
+   `INTERNAL_INGESTION_TOKEN`) come from there; the service file adds its own port, database URL
+   and upstream URLs. A key the root template ships empty must be filled in the root `.env` or
+   exported: for auth-service, `AUTH_EMAIL_VERIFICATION_URL` (e.g.
+   `http://localhost:3001/verify-email`), otherwise it stops at startup on an empty URL.
 4. Run it:
    ```bash
    go run ./services/auth-service
    ```
 
 The gateway reads only `gateway/.env`, not the root one: copy `gateway/.env.template` to
-`gateway/.env`, fill `GATEWAY_AUTH_TOKEN` and `AUTH_JWT_SECRET` with the values of the root
+`gateway/.env`, fill `GATEWAY_AUTH_TOKEN` and `AUTH_JWT_PUBLIC_KEY` with the values of the root
 `.env`, stop the Compose gateway (`docker compose stop gateway`) and run `go run ./gateway`. Its
 default upstream URLs (`http://localhost:3001` to `3005`) reach the services whether they run
 in Compose (published on `127.0.0.1`) or on the host.
@@ -315,7 +344,7 @@ Data persists in a Docker volume (`overdrive-postgres-data`) between restarts -
   `$GATEWAY_TOKEN` or an `admin` account's token.
 - **`docker compose up` stops with `dependency failed to start`**: a required secret is
   missing or too short (`docker compose logs <service>` names it), or the Postgres password
-  in `../.env` no longer matches the existing volume - see "Upgrading an existing checkout".
+  in `.env` no longer matches the existing volume - see "Upgrading an existing checkout".
 - **A curl call to `car_data`/`location` fails with `422` / "too much data"**: you
   didn't scope it to one `driver_number` - see step 4.
 - **You changed some Go code and it's not reflected**: the default stack runs images
@@ -335,8 +364,9 @@ Data persists in a Docker volume (`overdrive-postgres-data`) between restarts -
   ```
   then `docker compose up -d`. Only the host side changes: the services still reach Postgres on
   `postgres:5432` inside Compose. `tools/prisma.sh` follows `POSTGRES_HOST_PORT`; a service run
-  with `go run` needs the new port in its database URL, and every `curl` in this guide then
-  targets `http://localhost:3100`.
+  with `go run` needs the new port in its database URL, and the examples then need
+  `GW=http://localhost:3100`. The verification links of the emails follow
+  `AUTH_EMAIL_VERIFICATION_URL`: set it to `http://localhost:3100/v1/auth/verify-email` too.
 - **`permission denied` on `resources/db` or `go.work.sum`, or files owned by root in the
   repository**: they were written by containers that ran as root before the schema jobs and the
   development override switched to your user. Give them back once:
