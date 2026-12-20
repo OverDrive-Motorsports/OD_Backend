@@ -19,22 +19,33 @@ import (
 	"strings"
 	"time"
 
+	"overdrive/shared/bootstrap"
 	contracts "overdrive/shared/contracts/ingestion"
 )
 
+// maxAckBytes bounds the acknowledgement read back from a receiving service: an ack is a few
+// hundred bytes, so a larger body is a fault and is refused instead of being buffered.
+const maxAckBytes int64 = 1 << 20
+
+// internalTokenHeader carries the service-to-service secret checked by the receiving services.
+const internalTokenHeader = "X-Internal-Token"
+
 type Dispatcher struct {
-	httpClient *http.Client
-	endpoints  map[string]string
+	httpClient    *http.Client
+	endpoints     map[string]string
+	internalToken string
 }
 
 // NewDispatcher builds and returns a dispatcher with its required dependencies.
-func NewDispatcher(raceDataServiceURL string, championshipServiceURL string, timeout time.Duration) *Dispatcher {
+// internalToken is sent in internalTokenHeader on every dispatch.
+func NewDispatcher(raceDataServiceURL string, championshipServiceURL string, internalToken string, timeout time.Duration) *Dispatcher {
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
 
 	return &Dispatcher{
-		httpClient: &http.Client{Timeout: timeout},
+		internalToken: internalToken,
+		httpClient:    &http.Client{Timeout: timeout},
 		endpoints: map[string]string{
 			"race-data-service":    strings.TrimRight(raceDataServiceURL, "/") + "/internal/ingestion/batches",
 			"championship-service": strings.TrimRight(championshipServiceURL, "/") + "/internal/ingestion/batches",
@@ -59,6 +70,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, service string, batch contrac
 		return contracts.DispatchAck{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(internalTokenHeader, d.internalToken)
 
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
@@ -72,8 +84,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, service string, batch contrac
 	}
 
 	var ack contracts.DispatchAck
-	if err := json.NewDecoder(resp.Body).Decode(&ack); err != nil {
-		return contracts.DispatchAck{}, err
+	if err := json.NewDecoder(bootstrap.LimitResponse(resp.Body, maxAckBytes)).Decode(&ack); err != nil {
+		return contracts.DispatchAck{}, fmt.Errorf("decode %s acknowledgement: %w", service, err)
 	}
 
 	return ack, nil

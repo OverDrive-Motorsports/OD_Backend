@@ -1,13 +1,41 @@
+# OverDrive stack. The services run from their production images (one
+# Dockerfile per binary, built here from the repository root); configuration
+# comes from the root .env only (Compose interpolation), no .env file enters an
+# image.
+#
+#   docker compose up -d --build
+#
+# The *-dbsync jobs push each Prisma schema before its service starts; they run
+# the mounted sources in golang:1.27 (schema tooling, not part of the images),
+# as the host user (HOST_UID/HOST_GID, default 1000:1000) so nothing they write into the
+# repository is owned by root.
+#
+# Published ports: POSTGRES_HOST_PORT (5432) and GATEWAY_HOST_PORT (3000) in the
+# root .env move a port that is already taken on the host.
+#
+# For development from the mounted sources (no image rebuild), add the
+# override: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+
+x-go-service: &go-service
+  # Above SHUTDOWN_TIMEOUT (35 s default) so the graceful shutdown completes before SIGKILL.
+  stop_grace_period: 45s
+
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 3s
+  retries: 20
+  start_period: 60s
+
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine
     container_name: overdrive-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - overdrive-postgres-data:/var/lib/postgresql/data
       - ./docker/postgres/init-databases.sql:/docker-entrypoint-initdb.d/10-init-databases.sql:ro
@@ -18,7 +46,7 @@ services:
       retries: 10
 
   auth-dbsync:
-    image: golang:1.25
+    image: golang:1.27
     depends_on:
       postgres:
         condition: service_healthy
@@ -26,6 +54,10 @@ services:
     environment:
       AUTH_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_auth?schema=public
       GOCACHE: /tmp/go-build
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command:
       - sh
       - -c
@@ -35,7 +67,7 @@ services:
     restart: "no"
 
   user-data-dbsync:
-    image: golang:1.25
+    image: golang:1.27
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,6 +75,10 @@ services:
     environment:
       USER_DATA_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_user_data?schema=public
       GOCACHE: /tmp/go-build
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command:
       - sh
       - -c
@@ -52,7 +88,7 @@ services:
     restart: "no"
 
   championship-dbsync:
-    image: golang:1.25
+    image: golang:1.27
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,6 +96,10 @@ services:
     environment:
       CHAMPIONSHIP_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_championship?schema=public
       GOCACHE: /tmp/go-build
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command:
       - sh
       - -c
@@ -69,7 +109,7 @@ services:
     restart: "no"
 
   race-data-dbsync:
-    image: golang:1.25
+    image: golang:1.27
     depends_on:
       postgres:
         condition: service_healthy
@@ -77,6 +117,10 @@ services:
     environment:
       RACE_DATA_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_race_data?schema=public
       GOCACHE: /tmp/go-build
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command:
       - sh
       - -c
@@ -85,98 +129,100 @@ services:
       - .:/app
     restart: "no"
 
+  # ---------------------------------------------------------------------------
+  # Services, from their production images (one Dockerfile per binary, built
+  # from the repository root). Only the gateway is published on every
+  # interface; the others bind 127.0.0.1 for local debugging.
+  # ---------------------------------------------------------------------------
   auth-service:
-    image: golang:1.25
+    <<: *go-service
+    image: overdrive/auth-service:${OVERDRIVE_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: services/auth-service/Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
       auth-dbsync:
         condition: service_completed_successfully
-    working_dir: /app
     environment:
       HTTP_PORT: "3001"
-      APP_VERSION: dev
+      APP_VERSION: ${APP_VERSION:-dev}
       AUTH_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_auth?schema=public
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
-      GOCACHE: /tmp/go-build
-    command:
-      - sh
-      - -c
-      - go run ./services/auth-service
-    volumes:
-      - .:/app
+      # Only auth-service gets the private key: it alone signs access tokens.
+      AUTH_JWT_PRIVATE_KEY: ${AUTH_JWT_PRIVATE_KEY}
+      # Peers whose X-Client-IP (set by the gateway) identifies the client for the brute-force
+      # limits: the gateway, on the Compose network (Docker's private address pools).
+      AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+      # Base of the links in verification emails (public address of GET /v1/auth/verify-email).
+      AUTH_EMAIL_VERIFICATION_URL: ${AUTH_EMAIL_VERIFICATION_URL:-http://localhost:3000/v1/auth/verify-email}
+      # Empty AUTH_SMTP_HOST = emails are written to the auth-service log (development only).
+      AUTH_SMTP_HOST: ${AUTH_SMTP_HOST:-}
+      AUTH_SMTP_PORT: ${AUTH_SMTP_PORT:-}
+      AUTH_SMTP_USERNAME: ${AUTH_SMTP_USERNAME:-}
+      AUTH_SMTP_PASSWORD: ${AUTH_SMTP_PASSWORD:-}
+      AUTH_SMTP_FROM: ${AUTH_SMTP_FROM:-}
+      AUTH_SMTP_TLS: ${AUTH_SMTP_TLS:-}
+      # Empty = the Google sign-in is disabled.
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      GOOGLE_OAUTH_REDIRECT_URL: ${GOOGLE_OAUTH_REDIRECT_URL:-}
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:$${HTTP_PORT}/health || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 60s
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/auth-service", "healthcheck"]
 
   user-data-service:
-    image: golang:1.25
+    <<: *go-service
+    image: overdrive/user-data-service:${OVERDRIVE_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: services/user-data-service/Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
       user-data-dbsync:
         condition: service_completed_successfully
-    working_dir: /app
     environment:
       HTTP_PORT: "3002"
-      APP_VERSION: dev
+      APP_VERSION: ${APP_VERSION:-dev}
       USER_DATA_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_user_data?schema=public
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
-      GOCACHE: /tmp/go-build
-      HOME: /tmp
-      GOPATH: /tmp/go
-      GOMODCACHE: /tmp/go/pkg/mod
-    user: "${UID:-1000}:${GID:-1000}"
-    command:
-      - sh
-      - -c
-      - cd services/user-data-service && go run github.com/steebchen/prisma-client-go generate --schema resources/schema.prisma && cd /app && go run ./services/user-data-service
-    volumes:
-      - .:/app
+      AUTH_JWT_PUBLIC_KEY: ${AUTH_JWT_PUBLIC_KEY}
     ports:
-      - "3002:3002"
+      - "127.0.0.1:3002:3002"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:$${HTTP_PORT}/health || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 60s
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/user-data-service", "healthcheck"]
 
   championship-service:
-    image: golang:1.25
+    <<: *go-service
+    image: overdrive/championship-service:${OVERDRIVE_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: services/championship-service/Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
       championship-dbsync:
         condition: service_completed_successfully
-    working_dir: /app
     environment:
       HTTP_PORT: "3003"
-      APP_VERSION: dev
+      APP_VERSION: ${APP_VERSION:-dev}
       CHAMPIONSHIP_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_championship?schema=public
-      GOCACHE: /tmp/go-build
-    command:
-      - sh
-      - -c
-      - go run ./services/championship-service
-    volumes:
-      - .:/app
+      INTERNAL_INGESTION_TOKEN: ${INTERNAL_INGESTION_TOKEN}
     ports:
-      - "3003:3003"
+      - "127.0.0.1:3003:3003"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:$${HTTP_PORT}/health || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 60s
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/championship-service", "healthcheck"]
 
   race-data-service:
-    image: golang:1.25
+    <<: *go-service
+    image: overdrive/race-data-service:${OVERDRIVE_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: services/race-data-service/Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
@@ -184,64 +230,53 @@ services:
         condition: service_completed_successfully
       championship-service:
         condition: service_healthy
-    working_dir: /app
     environment:
       HTTP_PORT: "3004"
-      APP_VERSION: dev
+      APP_VERSION: ${APP_VERSION:-dev}
       RACE_DATA_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/overdrive_race_data?schema=public
       CHAMPIONSHIP_SERVICE_URL: http://championship-service:3003
-      GOCACHE: /tmp/go-build
-    command:
-      - sh
-      - -c
-      - go run ./services/race-data-service
-    volumes:
-      - .:/app
+      INTERNAL_INGESTION_TOKEN: ${INTERNAL_INGESTION_TOKEN}
     ports:
-      - "3004:3004"
+      - "127.0.0.1:3004:3004"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:$${HTTP_PORT}/health || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 60s
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/race-data-service", "healthcheck"]
 
   ingestion-service:
-    image: golang:1.25
+    <<: *go-service
+    image: overdrive/ingestion-service:${OVERDRIVE_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: services/ingestion-service/Dockerfile
     depends_on:
       championship-service:
         condition: service_healthy
       race-data-service:
         condition: service_healthy
-    working_dir: /app
     environment:
       HTTP_PORT: "3005"
-      APP_VERSION: dev
+      APP_VERSION: ${APP_VERSION:-dev}
       OPENF1_BASE_URL: https://api.openf1.org/v1
-      OPENF1_TIMEOUT: 10s
+      OPENF1_TIMEOUT: 30s
       OPENF1_RETRY_COUNT: "2"
       OPENF1_RETRY_DELAY: 500ms
+      OPENF1_MIN_REQUEST_INTERVAL: 350ms
       DISPATCH_TIMEOUT: 10m
       CHAMPIONSHIP_SERVICE_URL: http://championship-service:3003
       RACE_DATA_SERVICE_URL: http://race-data-service:3004
-      GOCACHE: /tmp/go-build
-    command:
-      - sh
-      - -c
-      - go run ./services/ingestion-service
-    volumes:
-      - .:/app
+      INTERNAL_INGESTION_TOKEN: ${INTERNAL_INGESTION_TOKEN}
     ports:
-      - "3005:3005"
+      - "127.0.0.1:3005:3005"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:$${HTTP_PORT}/health || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 60s
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/ingestion-service", "healthcheck"]
 
   gateway:
-    image: golang:1.25
+    <<: *go-service
+    image: overdrive/gateway:${OVERDRIVE_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
     depends_on:
       auth-service:
         condition: service_healthy
@@ -253,34 +288,24 @@ services:
         condition: service_healthy
       ingestion-service:
         condition: service_healthy
-    working_dir: /app
     environment:
       HTTP_PORT: "3000"
-      APP_VERSION: dev
+      APP_VERSION: ${APP_VERSION:-dev}
       GATEWAY_AUTH_TOKEN: ${GATEWAY_AUTH_TOKEN}
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
+      AUTH_JWT_PUBLIC_KEY: ${AUTH_JWT_PUBLIC_KEY}
       GATEWAY_RATE_LIMIT_RPS: ${GATEWAY_RATE_LIMIT_RPS}
       GATEWAY_RATE_LIMIT_BURST: ${GATEWAY_RATE_LIMIT_BURST}
+      GATEWAY_TRUSTED_PROXIES: ${GATEWAY_TRUSTED_PROXIES:-}
       AUTH_SERVICE_URLS: http://auth-service:3001
       USER_DATA_SERVICE_URLS: http://user-data-service:3002
       CHAMPIONSHIP_SERVICE_URLS: http://championship-service:3003
       RACE_DATA_SERVICE_URLS: http://race-data-service:3004
       INGESTION_SERVICE_URLS: http://ingestion-service:3005
-      GOCACHE: /tmp/go-build
-    command:
-      - sh
-      - -c
-      - go run ./gateway
-    volumes:
-      - .:/app
     ports:
-      - "3000:3000"
+      - "${GATEWAY_HOST_PORT:-3000}:3000"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:$${HTTP_PORT}/health || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 60s
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/gateway", "healthcheck"]
 
 volumes:
   overdrive-postgres-data:

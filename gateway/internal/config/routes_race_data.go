@@ -11,12 +11,23 @@
 
 package config
 
-import "net/url"
+import (
+	"net/url"
+	"time"
+
+	"overdrive/gateway/internal/core/domain"
+)
 
 func raceDataServiceRoutes(targets upstreamTargets) serviceRoutes {
 	return serviceRoutes{
-		proxied: map[string][]*url.URL{
-			"/v1/race-data": targets.raceData,
+		proxied: []domain.Route{
+			{
+				Prefix:  "/v1/race-data",
+				Targets: targets.raceData,
+				Access:  domain.AccessUser,
+				// The replay dump is streamed and can take minutes on a slow client.
+				SlowWrite: domain.SlowWrite{PathSuffix: "/race/replay", Timeout: 10 * time.Minute},
+			},
 		},
 		health: map[string][]*url.URL{
 			"/health/race-data": targets.raceData,

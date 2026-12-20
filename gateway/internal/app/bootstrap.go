@@ -25,23 +25,24 @@ type Runtime struct {
 }
 
 func Build(cfg config.Config) (Runtime, error) {
-	tokenValidator := auth.NewJWTValidator(cfg.UserJWTSecret)
+	tokenValidator := auth.NewStaticTokenValidator(cfg.AuthToken)
 	healthUseCase := usecases.NewCheckHealthUseCase()
-	authorizeUseCase := usecases.NewAuthorizeRequestUseCase(tokenValidator)
-	userTokenValidator, err := auth.NewUserTokenValidator(cfg.UserJWTSecret)
+	userTokenValidator, err := auth.NewUserTokenValidator(cfg.UserJWTPublicKey)
 	if err != nil {
 		return Runtime{}, err
 	}
 	userAuthorizeUseCase := usecases.NewAuthorizeUserRequestUseCase(userTokenValidator)
+	adminAuthorizeUseCase := usecases.NewAuthorizeAdminRequestUseCase(tokenValidator, userTokenValidator)
 
 	handler, err := httpinbound.NewHandler(
 		cfg.Routes,
 		cfg.ServiceHealthRoutes,
 		cfg.RateLimitRPS,
 		cfg.RateLimitBurst,
+		cfg.TrustedProxies,
 		healthUseCase,
-		authorizeUseCase,
 		userAuthorizeUseCase,
+		adminAuthorizeUseCase,
 	)
 	if err != nil {
 		return Runtime{}, err

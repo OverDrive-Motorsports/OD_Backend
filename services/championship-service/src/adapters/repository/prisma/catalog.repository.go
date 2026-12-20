@@ -26,7 +26,7 @@ type CatalogRepository struct {
 }
 
 // isNotFoundErr reports whether err is the Prisma "no row matched" sentinel returned
-// by FindUnique — this client returns (nil, ErrNotFound) rather than (nil, nil) on a
+// by FindUnique - this client returns (nil, ErrNotFound) rather than (nil, nil) on a
 // miss, so callers must check for it explicitly instead of treating it as a hard error.
 func isNotFoundErr(err error) bool {
 	return errors.Is(err, db.ErrNotFound)
@@ -262,8 +262,7 @@ func (r *CatalogRepository) ListSessionTeams(ctx context.Context, sessionID stri
 }
 
 // GetSessionStandings returns the generic session standings (race result), optionally
-// isolating a single driver via driverNumber. It generalizes the former
-// GET /sessions/{sessionId}/standings/race endpoint.
+// isolating a single driver via driverNumber.
 func (r *CatalogRepository) GetSessionStandings(ctx context.Context, sessionID string, driverNumber *int) ([]domain.StandingRow, error) {
 	session, _, championship, err := r.loadSessionContext(ctx, sessionID)
 	if err != nil {

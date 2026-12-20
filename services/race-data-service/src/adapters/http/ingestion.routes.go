@@ -9,28 +9,33 @@
 
 package httpadapter
 
-import "net/http"
+import (
+	"net/http"
 
-// NewRouter builds and returns a router with its required dependencies.
+	"overdrive/shared/bootstrap"
+)
+
+// NewRouter builds and returns a router with its required dependencies. internalToken protects
+// POST /internal/ingestion/batches (see requireInternalToken).
 func NewRouter(
 	healthController *HealthController,
 	ingestionController *IngestionController,
-	sessionController *SessionController,
 	raceLiveController *RaceLiveController,
 	telemetryController *TelemetryController,
-	raceReplayStreamController *RaceReplayStreamController,
+	raceReplayController *RaceReplayController,
 	replayCatalogController *ReplayCatalogController,
+	internalToken string,
 ) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", healthController.GetHealth)
-	mux.Handle("POST /internal/ingestion/batches", limitRequestBody(
-		http.HandlerFunc(ingestionController.ReceiveBatch),
-		internalIngestionBodyLimitBytes,
-	))
-	registerSessionRoutes(mux, sessionController)
+	mux.Handle("POST /internal/ingestion/batches", requireInternalToken(internalToken, bootstrap.ExtendDeadlines(
+		limitRequestBody(http.HandlerFunc(ingestionController.ReceiveBatch), internalIngestionBodyLimitBytes),
+		internalIngestionReadTimeout,
+		internalIngestionWriteTimeout,
+	)))
 	registerRaceLiveRoutes(mux, raceLiveController)
 	registerTelemetryRoutes(mux, telemetryController)
-	registerRaceReplayStreamRoutes(mux, raceReplayStreamController)
+	registerRaceReplayRoutes(mux, raceReplayController)
 	registerReplayCatalogRoutes(mux, replayCatalogController)
 	return withSecurityHeaders(mux)
 }

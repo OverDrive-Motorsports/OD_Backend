@@ -21,6 +21,11 @@ import (
 	contracts "overdrive/shared/contracts/ingestion"
 )
 
+// defaultChampionshipCode is the championship every batch is stored under: the batch contract
+// carries none, and OpenF1 only covers Formula 1. Driver and team IDs take the code of the
+// resolved championship row, never this literal.
+const defaultChampionshipCode = "f1"
+
 type IngestionRepository struct {
 	client *db.PrismaClient
 	now    func() time.Time
@@ -43,7 +48,10 @@ func (r *IngestionRepository) StoreBatch(ctx context.Context, batch contracts.Ba
 		return err
 	}
 
-	championship, err := r.ensureChampionship(ctx, provider.ID, batch.Provider, "f1")
+	// The batch contract carries no championship: OpenF1, the only provider, covers Formula 1
+	// alone. Every ID below takes the batch provider and the code of the championship row
+	// resolved here, never a literal.
+	championship, err := r.ensureChampionship(ctx, provider.ID, batch.Provider, defaultChampionshipCode)
 	if err != nil {
 		return err
 	}
@@ -59,7 +67,7 @@ func (r *IngestionRepository) StoreBatch(ctx context.Context, batch contracts.Ba
 				return fmt.Errorf("store session_catalog: %w", err)
 			}
 		case "driver_catalog":
-			if err := r.storeDrivers(ctx, batch.Provider, championship.ID, dataset.Rows); err != nil {
+			if err := r.storeDrivers(ctx, batch.Provider, championship.Code, championship.ID, dataset.Rows); err != nil {
 				return fmt.Errorf("store driver_catalog: %w", err)
 			}
 		case "session_result":
@@ -108,7 +116,7 @@ func (r *IngestionRepository) ensureProvider(ctx context.Context, providerCode s
 func (r *IngestionRepository) ensureChampionship(ctx context.Context, providerID string, providerCode string, championshipCode string) (*db.ChampionshipModel, error) {
 	code := strings.TrimSpace(championshipCode)
 	if code == "" {
-		code = "f1"
+		code = defaultChampionshipCode
 	}
 
 	championshipID := contracts.ChampionshipID(providerCode, code)
@@ -281,9 +289,9 @@ func sessionSeasonYear(row map[string]any, startTime time.Time, now time.Time) i
 }
 
 // storeDrivers persists mapped drivers rows into the service database.
-func (r *IngestionRepository) storeDrivers(ctx context.Context, providerCode string, championshipID string, rows []map[string]any) error {
+func (r *IngestionRepository) storeDrivers(ctx context.Context, providerCode string, championshipCode string, championshipID string, rows []map[string]any) error {
 	for _, row := range rows {
-		team, err := r.ensureTeam(ctx, providerCode, championshipID, row)
+		team, err := r.ensureTeam(ctx, providerCode, championshipCode, championshipID, row)
 		if err != nil {
 			return err
 		}
@@ -292,10 +300,8 @@ func (r *IngestionRepository) storeDrivers(ctx context.Context, providerCode str
 		if driverNumber == 0 {
 			continue
 		}
-		extKey := driverExternalKey(row)
+		driverID, extKey := driverIdentity(providerCode, championshipCode, row)
 		displayName := fallbackString(row["display_name"], fmt.Sprintf("driver-%d", driverNumber))
-
-		driverID := contracts.DriverID(providerCode, "f1", extKey)
 
 		_, err = r.client.Driver.UpsertOne(
 			db.Driver.ChampionshipIDExternalKey(
@@ -470,10 +476,9 @@ func (r *IngestionRepository) ensureSessionForDataset(ctx context.Context, provi
 }
 
 // ensureTeam finds or creates the related database record needed by ingestion.
-func (r *IngestionRepository) ensureTeam(ctx context.Context, providerCode string, championshipID string, row map[string]any) (*db.TeamModel, error) {
+func (r *IngestionRepository) ensureTeam(ctx context.Context, providerCode string, championshipCode string, championshipID string, row map[string]any) (*db.TeamModel, error) {
 	name := fallbackString(row["team_name"], "Unknown team")
-	extKey := teamExternalKey(row)
-	teamID := contracts.TeamID(providerCode, "f1", extKey)
+	teamID, extKey := teamIdentity(providerCode, championshipCode, row)
 	return r.client.Team.UpsertOne(
 		db.Team.ChampionshipIDExternalKey(
 			db.Team.ChampionshipID.Equals(championshipID),
@@ -680,6 +685,20 @@ func teamExternalKey(row map[string]any) string {
 		return "unknown-team"
 	}
 	return name
+}
+
+// driverIdentity returns the ID and external key of a catalog driver, scoped to the provider and
+// championship the batch is stored under (openf1:f1:driver:63).
+func driverIdentity(providerCode string, championshipCode string, row map[string]any) (string, string) {
+	extKey := driverExternalKey(row)
+	return contracts.DriverID(providerCode, championshipCode, extKey), extKey
+}
+
+// teamIdentity returns the ID and external key of a team, scoped to the provider and championship
+// the batch is stored under (openf1:f1:team:red-bull-racing).
+func teamIdentity(providerCode string, championshipCode string, row map[string]any) (string, string) {
+	extKey := teamExternalKey(row)
+	return contracts.TeamID(providerCode, championshipCode, extKey), extKey
 }
 
 // driverExternalKey derives the stable external key used to upsert a driver record.

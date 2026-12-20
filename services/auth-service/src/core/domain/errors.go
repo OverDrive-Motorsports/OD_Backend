@@ -25,6 +25,19 @@ var ErrEmailAlreadyRegistered = errors.New("email already registered")
 // resolve to a known session (or its owning user no longer exists).
 var ErrInvalidSession = errors.New("invalid session")
 
+// ErrSessionExpired is returned by AuthQueryUseCase.Refresh when the session is past its
+// absolute lifetime (see AuthSession.IsExpired). The session is deleted: the user logs in again.
+var ErrSessionExpired = errors.New("session expired")
+
+// ErrRefreshTokenReused is returned by AuthQueryUseCase.Refresh and Logout when the refresh
+// token was already rotated out. A rotated token is only ever presented again by an attacker
+// holding a stolen copy, or by the client it was stolen from, so the whole session is revoked.
+var ErrRefreshTokenReused = errors.New("refresh token reused")
+
+// ErrSessionNotFound is returned by SessionRepository.RemoveUserSession when the session does
+// not exist or belongs to another user (both answer the same 404).
+var ErrSessionNotFound = errors.New("session not found")
+
 // ErrInvalidToken is returned by AuthQueryUseCase.Refresh/VerifyToken when the supplied
 // refresh/bearer token does not match or fails validation.
 var ErrInvalidToken = errors.New("invalid token")

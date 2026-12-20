@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"overdrive/services/auth-service/src/core/domain"
 )
@@ -79,7 +80,39 @@ func (f *recordingSessionRepository) AddUser(ctx context.Context, email string, 
 	panic("not used by SessionQueryUseCase")
 }
 
-func (f *recordingSessionRepository) RefreshToken(ctx context.Context, sessionID string) (*domain.AuthSession, error) {
+func (f *recordingSessionRepository) RefreshToken(ctx context.Context, sessionID string, usedRefreshToken string) (*domain.AuthSession, error) {
+	panic("not used by SessionQueryUseCase")
+}
+
+func (f *recordingSessionRepository) IsRotatedRefreshToken(ctx context.Context, sessionID string, refreshToken string) (bool, error) {
+	panic("not used by SessionQueryUseCase")
+}
+
+func (f *recordingSessionRepository) DeleteSession(ctx context.Context, sessionID string) error {
+	panic("not used by SessionQueryUseCase")
+}
+
+func (f *recordingSessionRepository) ConsumeOAuthState(ctx context.Context, stateID string, expiresAt time.Time) error {
+	panic("not used by SessionQueryUseCase")
+}
+
+func (f *recordingSessionRepository) DeleteUnverifiedUser(ctx context.Context, userID string) (bool, error) {
+	panic("not used by SessionQueryUseCase")
+}
+
+func (f *recordingSessionRepository) CreateEmailVerification(ctx context.Context, userID string, expiresAt time.Time) (string, error) {
+	panic("not used by SessionQueryUseCase")
+}
+
+func (f *recordingSessionRepository) GetEmailVerification(ctx context.Context, token string) (*domain.EmailVerification, error) {
+	panic("not used by SessionQueryUseCase")
+}
+
+func (f *recordingSessionRepository) HasLiveEmailVerification(ctx context.Context, userID string, now time.Time) (bool, error) {
+	panic("not used by SessionQueryUseCase")
+}
+
+func (f *recordingSessionRepository) MarkEmailVerified(ctx context.Context, userID string) error {
 	panic("not used by SessionQueryUseCase")
 }
 
@@ -144,25 +177,6 @@ func TestSessionQueryUseCase_GetSessionByID(t *testing.T) {
 	}
 	if repo.gotSessionID != "s7" {
 		t.Fatalf("expected sessionID to be forwarded, got %q", repo.gotSessionID)
-	}
-	if got != want {
-		t.Fatalf("expected the repository's result to be returned unchanged")
-	}
-}
-
-// TestSessionQueryUseCase_AddUserSession proves the userID is forwarded and the created
-// session passed through.
-func TestSessionQueryUseCase_AddUserSession(t *testing.T) {
-	want := &domain.AuthSession{ID: "new-session"}
-	repo := &recordingSessionRepository{session: want}
-	uc := NewSessionQueryUseCase(repo)
-
-	got, err := uc.AddUserSession(context.Background(), "user-9")
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if repo.gotUserID != "user-9" {
-		t.Fatalf("expected userID to be forwarded, got %q", repo.gotUserID)
 	}
 	if got != want {
 		t.Fatalf("expected the repository's result to be returned unchanged")
